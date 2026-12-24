@@ -18,6 +18,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/opentracing/opentracing-go"
 	"github.com/robfig/cron/v3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/improvtrace/stateflux/telemetry"
 )
 
 // Server is the main Machinery object and stores all configuration
@@ -772,23 +776,43 @@ func (worker *Worker) Process(signature *Signature) error {
 	// Call the task
 	results, err := task.Call()
 	if err != nil {
+		// panic 已被 Task.Call 恢复为 ErrTaskPanicked：单独计数（进程不受影响）
+		if errors.Is(err, ErrTaskPanicked) {
+			worker.countQueueMetric("panic")
+		}
 		// If a ErrRetryTaskLater was returned from the task,
 		// retry the task after specified duration
 		var retriableErr ErrRetryTaskLater
 		if errors.As(err, &retriableErr) {
+			worker.countQueueMetric("retried")
 			return worker.retryTaskIn(signature, retriableErr.RetryIn())
 		}
 
 		// Otherwise, execute default retry logic based on signature.RetryCount
 		// and signature.RetryTimeout values
 		if signature.RetryCount > 0 {
+			worker.countQueueMetric("retried")
 			return worker.taskRetry(signature)
 		}
 
+		worker.countQueueMetric("failed")
 		return worker.taskFailed(signature, err)
 	}
 
+	worker.countQueueMetric("succeeded")
 	return worker.taskSucceeded(signature, results)
+}
+
+// countQueueMetric 按结果计数 worker 处理（queue 标签 = worker 自定义队列）。
+func (worker *Worker) countQueueMetric(result string) {
+	telemetry.I().QueueMessagesProcessedTotal.Add(context.Background(), 1,
+		metric.WithAttributes(
+			attribute.String(telemetry.LabelQueue, worker.Queue),
+			attribute.String(telemetry.LabelResult, result)))
+	if result == "retried" {
+		telemetry.I().QueueRetriesTotal.Add(context.Background(), 1,
+			metric.WithAttributes(attribute.String(telemetry.LabelQueue, worker.Queue)))
+	}
 }
 
 // taskRetry decrements RetryCount counter and republishes the task to the queue

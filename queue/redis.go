@@ -141,9 +141,10 @@ func (r RedisLock) Lock(ctx context.Context, key string, ttl time.Duration) erro
 		redsync.WithTries(1),
 	)
 	if err := m.Lock(); err != nil {
-		// redsync.ErrFailed means someone else holds the lock: report the
-		// domain sentinel instead of leaking the implementation error
-		if errors.Is(err, redsync.ErrFailed) {
+		// 「锁被他人持有」上报领域哨兵而不是泄漏实现错误（v4.18 的持锁冲突是
+		// *ErrTaken，重试耗尽才是 ErrFailed）
+		var taken *redsync.ErrTaken
+		if errors.Is(err, redsync.ErrFailed) || errors.As(err, &taken) {
 			return ErrRedisLockFailed
 		}
 		return err

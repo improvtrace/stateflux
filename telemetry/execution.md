@@ -58,7 +58,7 @@ stateflux_queue_delayed_messages{queue}   ← ZCARD delayed set
 | `stateflux_queue_panics_total` | counter / 1 | `queue` | P0 | handler panic 被框架 recover 的次数。panic 按任务失败处理并走重试；非 0 说明业务代码有 bug。 |
 | `stateflux_queue_pending_messages` | gauge / messages | `queue` | P1 | Redis 队列中等待消费的消息数（`LLEN`）。采样获取；持续增长说明消费能力不足或 worker 退出。 |
 | `stateflux_queue_delayed_messages` | gauge / messages | `queue` | P1 | 延迟集合中的消息数（重试退避中的任务）。采样获取；持续增长说明失败率高于重试消化能力。 |
-| `stateflux_queue_broker_errors_total` | counter / 1 | `operation` | P2 | Redis broker 操作失败次数。`operation` 建议取值：`publish`、`consume`、`delayed_requeue`、`unmarshal`。用于区分「发布失败」与「消费失败」。 |
+| `stateflux_queue_broker_errors_total` | counter / 1 | `operation` | P2 | Redis broker 操作失败次数。`operation` 取值：`publish`、`consume`、`delayed_requeue`、`unmarshal`、`requeue`（未注册任务重投失败）。用于区分「发布失败」与「消费失败」。 |
 
 ## 3. 查询
 

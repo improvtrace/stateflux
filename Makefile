@@ -1,43 +1,58 @@
 .PHONY: help build test integration deps deps-clean vet fmt generate ent wire api migrate clean
 
+.DEFAULT_GOAL := help
+
 GO ?= go
 
-# 二进制输出目录（/bin/ 已被 .gitignore 排除）；交叉编译示例：make build GOOS=linux GOARCH=arm64
+##@ 变量与环境变量
+#@ make BIN_DIR=<目录> build —— 构建产物输出目录（默认 bin；/bin/ 已被 .gitignore 排除）
+#@ make test TEST_FLAGS=-race —— 追加给 go test 的参数（-race 需要 cgo）
+#@ make migrate MIGRATION_NAME=<名称> —— 增量迁移名称（默认 changes）
+#@ STATEFLUX_DEV_URL=<dsn> make migrate —— 增量迁移的开发库 DSN（空库，仅用于计算 diff）
+#@ SCHEDULE_STABLE_EXAMPLES_* —— 集成测试的 PG/Redis 连接参数，见 scripts/maintain.sh
 BIN_DIR ?= bin
-
-# 追加给 go test 的参数，例如 make test TEST_FLAGS=-race（-race 需要 cgo）
 TEST_FLAGS ?=
+MIGRATION_NAME ?= changes
 
+##@ 构建
 build: ## 构建 stateflux、datamigrate 与 mock-dm 到 bin/
 	$(GO) build -o $(BIN_DIR)/ ./cmd/datamigrate ./cmd/mock-dm ./cmd/stateflux
 
-help: ## 显示全部目标
-	@awk 'BEGIN {FS = ":.*##"; printf "用法: make <目标>\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  make %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+##@ 日常开发
+help: ## 显示本帮助（裸 make 等价）
+	@awk 'BEGIN {FS = ":.*##"} \
+	/^##@ /{printf "\n%s\n", substr($$0, 5)} \
+	/^#@ /{printf "  %s\n", substr($$0, 4)} \
+	/^[a-zA-Z0-9_-]+:.*##/{printf "  make %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # -count=1 不走测试缓存，保证每次都真实执行。
-test: ## 单元测试（不含 examples 集成场景，见 integration）
+test: ## 单元测试（进程内 miniredis/sqlite 替身，不需要容器）
 	$(GO) test -count=1 $(TEST_FLAGS) ./...
 
 # 依赖不可达时用例整体 Skip 而不算失败：通过但全是 SKIP 时，先检查依赖。
-integration: ## 集成测试：migrations 建库迁移 + examples 场景（需先 make deps）
-	$(GO) test -tags=integration -count=1 -v $(TEST_FLAGS) ./migrations/ ./examples/
+integration: ## 集成测试：migrations 建库迁移 + tasks/example 任务实例（需先 make deps）
+	$(GO) test -tags=integration -count=1 -v $(TEST_FLAGS) ./migrations/ ./tasks/example/...
 
-# 复用 examples/maintain.sh（幂等）：容器已在运行则不动；端口已被其他服务占用
+##@ 依赖部署（集成测试的 PostgreSQL + Redis，Docker）
+# 复用 scripts/maintain.sh（幂等）：容器已在运行则不动；端口已被其他服务占用
 # （如原生 redis-server / postgresql）时直接复用该服务，uninstall 也不会动它。
-deps: ## 以 Docker 容器部署 examples 依赖（PostgreSQL + Redis）
-	./examples/maintain.sh install
+deps: ## 以 Docker 容器部署集成测试依赖（PostgreSQL + Redis）
+	./scripts/maintain.sh install
 
-deps-clean: ## 停止并删除 examples 依赖容器（连同数据卷）
-	./examples/maintain.sh uninstall
+deps-clean: ## 停止并删除集成测试依赖容器（连同数据卷）
+	./scripts/maintain.sh uninstall
 
-# examples 场景与 migrations 的集成测试带 integration 构建标签：不带标签时 go vet
-# 与 go test 都不会编译它，因此这里带上标签，不跑用例也能静态检查到。
-vet: ## go vet（带 integration 标签，覆盖 examples 场景与 migrations 集成测试代码）
+##@ 静态检查与格式化
+# tasks/example 实例与 migrations 的集成测试带 integration 构建标签：不带标签
+# 时 go vet 与 go test 都不会编译它，因此这里带上标签，不跑用例也能静态
+# 检查到。
+vet: ## go vet（带 integration 标签，覆盖实例与集成测试代码）
 	$(GO) vet -tags=integration ./...
 
 fmt: ## gofmt 格式化全部 Go 源码
 	gofmt -w .
 
+##@ 代码生成
 # 生成码（ent / wire / protobuf）均随仓库提交，克隆后无需生成即可构建；修改来源后重新生成：
 #   states/ent/schema  → make ent（参数以 states/ent/generate.go 的 go:generate 指令为准）
 #   entry.go（ProviderSet）→ make wire
@@ -60,15 +75,13 @@ api: ## 由 api/ 下的 proto 重新生成 Go 代码
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		$(API_PROTO_FILES)
 
+##@ 数据库迁移
 # 修改 states/ent/schema 后生成增量迁移（先 make ent）：写入 migrations/<时间戳>_<名称>.sql
 # 并更新 atlas.sum，schema 无变更时不产文件。开发库必须是空库（仅用于计算 diff，用完即清），
-# DSN 经环境变量 STATEFLUX_DEV_URL 给出：
-#   STATEFLUX_DEV_URL='postgres://postgres:postgres@127.0.0.1:5432/stateflux_dev?sslmode=disable' \
-#     make migrate MIGRATION_NAME=add_xxx
-MIGRATION_NAME ?= changes
-
+# DSN 经环境变量 STATEFLUX_DEV_URL 给出。
 migrate: ## 生成增量迁移：make migrate MIGRATION_NAME=<名称>（DSN 取环境变量 STATEFLUX_DEV_URL）
 	$(GO) run migrations/gen/main.go -name $(MIGRATION_NAME)
 
+##@ 清理
 clean: ## 删除构建产物（bin/）
 	rm -rf $(BIN_DIR)

@@ -56,9 +56,9 @@ Dispatcher.Dispatch(sig)
 
 | 指标 | 类型/单位 | 标签 | 优先级 | 语义与采集点 |
 |---|---|---|---|---|
-| `stateflux_dm_requests_total` | counter / 1 | `method`, `result` | P1 | 发往 dm 的 RPC 次数。当前只有 `method=list_cluster_nodes_status`；`result=ok/error`。 |
-| `stateflux_dm_request_seconds` | histogram / seconds | `method` | P1 | dm RPC 耗时（含首次懒连接）。连接超时为 3s，P99 接近 3s 说明 dm 侧异常。 |
-| `stateflux_dm_connect_errors_total` | counter / 1 | — | P1 | 建立 dm unix socket 连接失败次数。非 0 时所有路由都会失败，需检查 socket 路径、dm 进程与权限。 |
+| `stateflux_cluster_requests_total` | counter / 1 | `method`, `result` | P1 | 发往 dm 的 RPC 次数。当前只有 `method=list_cluster_nodes_status`；`result=ok/error`。 |
+| `stateflux_cluster_request_seconds` | histogram / seconds | `method` | P1 | dm RPC 耗时（含首次懒连接）。连接超时为 3s，P99 接近 3s 说明 dm 侧异常。 |
+| `stateflux_cluster_connect_errors_total` | counter / 1 | — | P1 | 建立 dm unix socket 连接失败次数。非 0 时所有路由都会失败，需检查 socket 路径、dm 进程与权限。 |
 
 ## 3. 查询
 
@@ -86,7 +86,7 @@ stateflux_dispatch_node_table_age_seconds
 
 # dm 请求 P95
 histogram_quantile(0.95,
-  sum by (le, method) (rate(stateflux_dm_request_seconds_bucket[5m])))
+  sum by (le, method) (rate(stateflux_cluster_request_seconds_bucket[5m])))
 ```
 
 ## 4. 告警
@@ -95,7 +95,7 @@ histogram_quantile(0.95,
 |---|---|---|
 | 无可用节点 | `rate(stateflux_dispatch_errors_total{reason="no_candidates"}[5m]) > 0` | vpc/role/label 约束无人满足，任务无法下发 |
 | 节点表查询失败 | `rate(stateflux_dispatch_node_table_refreshes_total{result="error"}[5m]) > 0` | dm 不可达或返回异常 |
-| dm 连接失败 | `rate(stateflux_dm_connect_errors_total[5m]) > 0` | socket 路径/权限/dm 进程问题 |
+| dm 连接失败 | `rate(stateflux_cluster_connect_errors_total[5m]) > 0` | socket 路径/权限/dm 进程问题 |
 | 节点表陈旧 | `stateflux_dispatch_node_table_age_seconds > 30` | 刷新持续失败，路由可能基于过期节点表 |
 | 节点全部离线 | `stateflux_dispatch_node_table_nodes{state="online"} == 0` | 集群无在线节点，所有任务都会失败 |
 | 投递倾斜 | `max by (node) (rate(stateflux_dispatch_routed_total[5m])) / sum(rate(stateflux_dispatch_routed_total[5m])) > 0.8` | 单节点承担 80% 以上流量，检查 hash_bucket/claimed_node/约束 |

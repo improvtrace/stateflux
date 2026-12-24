@@ -45,6 +45,7 @@ func InitializeRuntime(cfg Config, nodeID string) (*Runtime, error) {
 		Listener:      listener,
 		CronScheduler: cronScheduler,
 		Reconciler:    reconciler,
+		Redis:         universalClient,
 	}
 	return runtime, nil
 }

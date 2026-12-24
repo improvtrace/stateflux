@@ -17,7 +17,11 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/improvtrace/stateflux/queue"
+	"github.com/improvtrace/stateflux/telemetry"
 )
 
 // Dispatcher 是唯一的队列投递出口，两类调用方：Publisher（表行组装的
@@ -28,11 +32,10 @@ type Dispatcher struct {
 	nodes  *nodeTable
 }
 
-// New 构造发布器。dmAddress 是 dm 服务的 unix socket 监听地址，节点表经其
-// 查询；serviceKey 是 dm 内部接口的服务密钥。
-func New(server *queue.Server, dmAddress, serviceKey string) *Dispatcher {
-	slog.Debug("dispatch: dispatcher initialized", "dm_address", dmAddress)
-	return &Dispatcher{server: server, nodes: newNodeTable(dmAddress, serviceKey)}
+// New 构造发布器。d 是集群节点发现实现（dm 服务为 cluster.DM；测试可注入
+// 内存假实现），发布前的目标节点匹配经其拉取节点表。
+func New(server *queue.Server, d ExtClusterDiscoverer) *Dispatcher {
+	return &Dispatcher{server: server, nodes: newNodeTable(d)}
 }
 
 // Dispatch 发布一条 Signature，返回本次投递的 AsyncResult（可经 GetState 查询
@@ -44,7 +47,6 @@ func New(server *queue.Server, dmAddress, serviceKey string) *Dispatcher {
 // persistent_forward 转发任务（仅发布给 leader），由 leader 侧先落
 // task_persistents 再重新发布（协议见 persistent.go）。
 func (d *Dispatcher) Dispatch(ctx context.Context, sig *queue.Signature) (*queue.AsyncResult, error) {
-	start := time.Now()
 	resource := headerString(sig.Headers, AttributeResource)
 	if resource == "" {
 		resource = sig.Name
@@ -56,24 +58,43 @@ func (d *Dispatcher) Dispatch(ctx context.Context, sig *queue.Signature) (*queue
 		if err != nil {
 			return nil, err
 		}
-		// 转发也是普通发布：递归走同一路由/投递路径（s2 已无标记，不会二次转发）
+		// 转发也是普通发布：递归走同一路由/投递路径（s2 已无标记，不会二次
+		// 转发）。指标在递归内记录（包装后的签名才是真正交给路由的签名）。
 		return d.Dispatch(ctx, forward)
 	}
+	m := telemetry.I()
+	start := time.Now()
+	result := "ok"
+	res := metric.WithAttributes(resAttrOf(resource))
+	defer func() {
+		m.DispatchSeconds.Record(ctx, time.Since(start).Seconds(),
+			metric.WithAttributes(resAttrOf(resource), attribute.String(telemetry.LabelResult, result)))
+	}()
+	m.DispatchAttemptsTotal.Add(ctx, 1, res)
 	slog.Debug("dispatch: publishing task",
 		"resource", resource, "uuid", sig.UUID, "routing_key", sig.RoutingKey)
 	if sig.RoutingKey == "" {
 		if err := d.attachRoutingKey(ctx, sig); err != nil {
+			result = "error"
 			return nil, err
 		}
 	}
-	result, err := d.server.SendTaskWithContext(ctx, sig)
+	sent, err := d.server.SendTaskWithContext(ctx, sig)
 	if err != nil {
+		result = "error"
+		m.DispatchErrorsTotal.Add(ctx, 1, metric.WithAttributes(
+			resAttrOf(resource), attribute.String(telemetry.LabelReason, "send")))
 		return nil, fmt.Errorf("dispatch: publish %s: %w", sig.Name, err)
 	}
 	slog.Debug("dispatch: task sent",
 		"resource", resource, "uuid", sig.UUID, "routing_key", sig.RoutingKey,
 		"duration_ms", time.Since(start).Milliseconds())
-	return result, nil
+	return sent, nil
+}
+
+// resAttrOf 构造 resource 标签。
+func resAttrOf(resource string) attribute.KeyValue {
+	return attribute.String(telemetry.LabelResource, resource)
 }
 
 // attachRoutingKey 为未指定路由的 Signature 计算目标队列：取 headers 中的
@@ -82,14 +103,17 @@ func (d *Dispatcher) Dispatch(ctx context.Context, sig *queue.Signature) (*queue
 // queue:<resource>/<node>。resource 缺省取 Signature.Name（handler 同名
 // 注册）；无候选即拒绝发布。
 func (d *Dispatcher) attachRoutingKey(ctx context.Context, sig *queue.Signature) error {
+	m := telemetry.I()
 	nodes, err := d.nodes.get(ctx)
 	if err != nil {
+		m.DispatchErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelReason, "node_table")))
 		return err
 	}
 	resource := headerString(sig.Headers, AttributeResource)
 	if resource == "" {
 		resource = sig.Name
 	}
+	res := metric.WithAttributes(resAttrOf(resource))
 	labels, err := headerLabels(sig.Headers)
 	if err != nil {
 		return err
@@ -97,15 +121,20 @@ func (d *Dispatcher) attachRoutingKey(ctx context.Context, sig *queue.Signature)
 	vpcs := headerList(sig.Headers, AttributeVpcs)
 	roles := headerList(sig.Headers, AttributeRoles)
 	candidates := matchNodes(nodes, vpcs, roles, labels)
+	m.DispatchCandidateNodes.Record(ctx, float64(len(candidates)), res)
 	slog.Debug("dispatch: routing candidates matched",
 		"resource", resource, "candidates", len(candidates), "nodes", len(nodes))
 	if len(candidates) == 0 {
 		slog.Warn("dispatch: no matching execution node",
 			"resource", resource, "vpcs", vpcs, "roles", roles, "labels", labels)
+		m.DispatchErrorsTotal.Add(ctx, 1, metric.WithAttributes(
+			resAttrOf(resource), attribute.String(telemetry.LabelReason, "no_candidates")))
 		return fmt.Errorf("dispatch: no matching execution node for %s", resource)
 	}
 	node := pickNode(sig, candidates)
 	sig.RoutingKey = QueueName(resource, node)
+	m.DispatchRoutedTotal.Add(ctx, 1, metric.WithAttributes(
+		resAttrOf(resource), attribute.String(telemetry.LabelNode, node)))
 	slog.Debug("dispatch: routing key attached",
 		"resource", resource, "node", node, "routing_key", sig.RoutingKey)
 	return nil

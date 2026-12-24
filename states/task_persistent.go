@@ -8,11 +8,30 @@ import (
 	"log/slog"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/improvtrace/stateflux/states/ent"
 	"github.com/improvtrace/stateflux/states/ent/taskpersistent"
+	"github.com/improvtrace/stateflux/telemetry"
 )
+
+// dbOp 记录一次 task_persistents 数据库操作的耗时与结果（repo 各方法的
+// 统一埋点，defer 调用）。
+func dbOp(ctx context.Context, operation string, start time.Time, err error) {
+	m := telemetry.I()
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	m.DBOperationsTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(telemetry.LabelOperation, operation),
+		attribute.String(telemetry.LabelResult, result)))
+	m.DBOperationSeconds.Record(ctx, time.Since(start).Seconds(),
+		metric.WithAttributes(attribute.String(telemetry.LabelOperation, operation)))
+}
 
 // ErrTaskNotFound 表示任务行不存在（Get）。
 var ErrTaskNotFound = errors.New("states: task not found")
@@ -157,16 +176,38 @@ type TaskPersistentRepo interface {
 var _ TaskPersistentRepo = &taskPersistentRepo{}
 
 type taskPersistentRepo struct {
-	client *ent.Client
+	client  *ent.Client
+	dialect string // 方言：FOR UPDATE SKIP LOCKED 仅 PostgreSQL 支持（SQLite 无行锁）
 }
 
-// NewTaskPersistentRepo 构造任务表的 ent 实现。client 由调用方打开与关闭
-// （states.Open），repo 内部不持有连接。
+// NewTaskPersistentRepo 构造任务表的 ent 实现（PostgreSQL 方言）。client 由
+// 调用方打开与关闭（states.Open），repo 内部不持有连接。
 func NewTaskPersistentRepo(client *ent.Client) TaskPersistentRepo {
-	return &taskPersistentRepo{client: client}
+	return NewTaskPersistentRepoWithDialect(dialect.Postgres, client)
 }
 
-func (r *taskPersistentRepo) Create(ctx context.Context, m *TaskPersistent) (*TaskPersistent, error) {
+// NewTaskPersistentRepoWithDialect 按方言构造任务表的 ent 实现：PG 用
+// SELECT ... FOR UPDATE SKIP LOCKED 认领（多节点并发认领互不阻塞）；SQLite
+// 无行锁语法，不加锁子句（单连接串行，原子性由事务保证）——测试替身用。
+func NewTaskPersistentRepoWithDialect(d string, client *ent.Client) TaskPersistentRepo {
+	return &taskPersistentRepo{client: client, dialect: d}
+}
+
+func (r *taskPersistentRepo) Create(ctx context.Context, m *TaskPersistent) (row *TaskPersistent, err error) {
+	start := time.Now()
+	duplicate := false // 幂等键冲突回查命中的行
+	defer func() {
+		dbOp(ctx, "create", start, err)
+		if err == nil && row != nil {
+			result := "created"
+			if duplicate {
+				result = "duplicate"
+			}
+			telemetry.I().TaskRowsCreatedTotal.Add(ctx, 1, metric.WithAttributes(
+				attribute.String(telemetry.LabelResource, row.Resource),
+				attribute.String(telemetry.LabelResult, result)))
+		}
+	}()
 	create := r.client.TaskPersistent.Create().
 		SetID(m.Id).
 		SetResource(m.Resource).
@@ -202,14 +243,19 @@ func (r *taskPersistentRepo) Create(ctx context.Context, m *TaskPersistent) (*Ta
 		if ent.IsConstraintError(err) && m.IdempotencyKey != "" {
 			slog.Debug("states: task row already exists for idempotency key",
 				"idempotency_key", m.IdempotencyKey, "resource", m.Resource)
-			return r.getByKey(ctx, m.IdempotencyKey)
+			row, err = r.getByKey(ctx, m.IdempotencyKey)
+			duplicate = err == nil
+			return row, err
 		}
 		return nil, err
 	}
-	return taskPersistent(en), nil
+	row = taskPersistent(en)
+	return row, nil
 }
 
-func (r *taskPersistentRepo) Get(ctx context.Context, id int64) (*TaskPersistent, error) {
+func (r *taskPersistentRepo) Get(ctx context.Context, id int64) (row *TaskPersistent, err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "get", start, err) }()
 	e, err := r.client.TaskPersistent.Get(ctx, id)
 	if err != nil {
 		if ent.IsNotFound(err) {
@@ -224,7 +270,14 @@ func (r *taskPersistentRepo) Get(ctx context.Context, id int64) (*TaskPersistent
 // 锁定待认领行（多节点并发认领互不阻塞），再批量 UPDATE 原子完成
 // pending→dispatching、写 claimed_node。认领结果在本事务内回读（行已锁定，
 // 读到即认领后的状态），按接口契约要求以创建时间有序返回。
-func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersistentClaim) ([]*TaskPersistent, error) {
+func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersistentClaim) (out []*TaskPersistent, err error) {
+	start := time.Now()
+	defer func() {
+		dbOp(ctx, "claim", start, err)
+		if err == nil {
+			telemetry.I().TaskRowsClaimedTotal.Add(ctx, float64(len(out)))
+		}
+	}()
 	if cond.Batch <= 0 {
 		return []*TaskPersistent{}, nil
 	}
@@ -232,14 +285,16 @@ func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersist
 	if err != nil {
 		return nil, err
 	}
-	var out []*TaskPersistent
 	if err := func() error {
 		client := tx.Client()
 		query := client.TaskPersistent.Query().
 			Where(taskpersistent.PhaseEQ(int8(TaskPhasePending))).
 			Order(ent.Asc(taskpersistent.FieldCreatedAt)).
-			Limit(cond.Batch).
-			ForUpdate(sql.WithLockAction(sql.SkipLocked))
+			Limit(cond.Batch)
+		// 行锁仅 PG 支持；SQLite 方言（测试）不加锁子句，事务内原子认领
+		if r.dialect == dialect.Postgres {
+			query = query.ForUpdate(sql.WithLockAction(sql.SkipLocked))
+		}
 		if len(cond.Resources) > 0 {
 			query = query.Where(taskpersistent.ResourceIn(cond.Resources...))
 		}
@@ -284,7 +339,9 @@ func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersist
 // Claim 按 ID 认领单行：单条 UPDATE 原子完成 pending→dispatching 并写
 // claimed_node，affected=0 即行不处于 pending（已被认领或已越过该阶段），
 // 多实例并发认领同一行只有一个成功。
-func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (bool, error) {
+func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (ok bool, err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "claim", start, err) }()
 	affected, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
@@ -299,12 +356,14 @@ func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (
 	return affected > 0, nil
 }
 
-func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) error {
+func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) (err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "mark_dispatched", start, err) }()
 	if len(ids) == 0 {
 		return nil
 	}
 	// 只更新 dispatching 行：阶段不匹配（对账已收敛/重复回调）幂等忽略
-	_, err := r.client.TaskPersistent.Update().
+	_, err = r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDIn(ids...),
 			taskpersistent.PhaseEQ(int8(TaskPhaseDispatching)),
@@ -314,13 +373,15 @@ func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) er
 	return err
 }
 
-func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string) error {
+func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string) (err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "mark_terminal", start, err) }()
 	if outcome == TaskOutcomeUnset {
 		return errors.New("states: terminal outcome must be set explicitly")
 	}
 	// dispatching 行也允许落终态（发布成功但未确认即崩溃的行，对账按 backend
 	// 终态收敛）；pending/terminal 行忽略
-	_, err := r.client.TaskPersistent.Update().
+	_, err = r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
@@ -333,8 +394,10 @@ func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome
 	return err
 }
 
-func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64) error {
-	_, err := r.client.TaskPersistent.Update().
+func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64) (err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "requeue", start, err) }()
+	_, err = r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
@@ -344,7 +407,9 @@ func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64) error {
 	return err
 }
 
-func (r *taskPersistentRepo) Inflight(ctx context.Context, olderThan time.Time, limit int) ([]*TaskPersistent, error) {
+func (r *taskPersistentRepo) Inflight(ctx context.Context, olderThan time.Time, limit int) (out []*TaskPersistent, err error) {
+	start := time.Now()
+	defer func() { dbOp(ctx, "inflight", start, err) }()
 	rows, err := r.client.TaskPersistent.Query().
 		Where(
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
@@ -356,7 +421,7 @@ func (r *taskPersistentRepo) Inflight(ctx context.Context, olderThan time.Time, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*TaskPersistent, 0, len(rows))
+	out = make([]*TaskPersistent, 0, len(rows))
 	for _, e := range rows {
 		out = append(out, taskPersistent(e))
 	}

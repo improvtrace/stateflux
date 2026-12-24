@@ -2,8 +2,8 @@
 // stateflux 依赖的唯一接口 ListClusterNodesStatus，按指定的节点数自动生成集群
 // 节点表，供没有真实 dm 的本地与联调环境驱动 dispatch 的节点路由。
 //
-//	mock-dm --config stateflux.conf --nodes 3   # 复用 stateflux 配置的 [dm] 段
-//	mock-dm --dm-address /tmp/mock-dm.sock --dm-service-key change-me --nodes 3
+//	mock-dm --config stateflux.conf --nodes 3   # 复用 stateflux 配置的 [cluster] 段
+//	mock-dm --cluster-address /tmp/mock-dm.sock --cluster-service-key change-me --nodes 3
 //
 // 与真实 dm 一致：监听地址即 socket 路径，请求须携带服务密钥（metadata:
 // service_key），缺失或不符一律拒绝。响应携带本节点 ID（node_id）——stateflux
@@ -58,11 +58,11 @@ func newRootCmd() *cobra.Command {
 			"node_id is --node-id: a stateflux instance started against this socket uses it " +
 			"as its own node identity, so run one stub per simulated node (distinct sockets, " +
 			"distinct --node-id) to emulate a multi-node cluster.",
-		Example: `  # Reuse the [dm] section of the stateflux config file (address + service_key)
+		Example: `  # Reuse the [cluster] section of the stateflux config file (address + service_key)
   mock-dm --config stateflux.conf --nodes 3
 
   # Flags only
-  mock-dm --dm-address /tmp/mock-dm.sock --dm-service-key change-me --nodes 3`,
+  mock-dm --cluster-address /tmp/mock-dm.sock --cluster-service-key change-me --nodes 3`,
 		// 出错时不打印 usage：错误信息本身已足够定位；错误统一在 main 里输出。
 		SilenceUsage:      true,
 		SilenceErrors:     true,
@@ -72,7 +72,7 @@ func newRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := cfg.DM.Validate(); err != nil {
+			if err := cfg.Cluster.Validate(); err != nil {
 				return fmt.Errorf("config: invalid: %w", err)
 			}
 			if nodes < 1 {
@@ -80,7 +80,7 @@ func newRootCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			if err := run(ctx, cfg.DM, nodes, nodeID, cmd.OutOrStdout()); err != nil {
+			if err := run(ctx, cfg.Cluster, nodes, nodeID, cmd.OutOrStdout()); err != nil {
 				return err
 			}
 			return nil // 收到停止信号，正常退出
@@ -89,13 +89,13 @@ func newRootCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configFile, "config", "", "path to the ini config file (see config/config.conf.example); explicit flags override the file")
 	cmd.Flags().IntVar(&nodes, "nodes", 1, "number of generated cluster nodes (node-1 … node-N, all online)")
 	cmd.Flags().StringVar(&nodeID, "node-id", "node-1", "node ID this stub reports as its own in ListClusterNodesStatus (must be one of node-1 … node-N)")
-	config.RegisterFlags(cmd.Flags(), "dm")
+	config.RegisterFlags(cmd.Flags(), "cluster")
 	return cmd
 }
 
 // run 在 unix socket 上启动 dm 桩并阻塞直到 ctx 取消；停机即关闭监听，socket
 // 文件随之摘除。nodeID 是响应里的本节点 ID，须在生成的节点表内。
-func run(ctx context.Context, dm config.DM, nodes int, nodeID string, out io.Writer) error {
+func run(ctx context.Context, dm config.Cluster, nodes int, nodeID string, out io.Writer) error {
 	table, err := nodeTable(nodes, nodeID)
 	if err != nil {
 		return err

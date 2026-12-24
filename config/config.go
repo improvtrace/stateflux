@@ -21,10 +21,11 @@ import (
 
 // Config 是配置总表，一段 ini 对应一个结构。
 type Config struct {
-	Postgres Postgres `mapstructure:"postgres"`
-	Redis    Redis    `mapstructure:"redis"`
-	DM       DM       `mapstructure:"dm"`
-	Schedule Schedule `mapstructure:"schedule"`
+	Postgres  Postgres  `mapstructure:"postgres"`
+	Redis     Redis     `mapstructure:"redis"`
+	Cluster   Cluster   `mapstructure:"cluster"`
+	Schedule  Schedule  `mapstructure:"schedule"`
+	Telemetry Telemetry `mapstructure:"telemetry"`
 }
 
 // Postgres 是 PostgreSQL 连接配置（[postgres]），stateflux 与 datamigrate 共用。
@@ -42,13 +43,14 @@ type Redis struct {
 	DB int `mapstructure:"db"`
 }
 
-// DM 是 dm 服务配置（[dm]）：dispatch 经它查询集群节点表，调度器启动时也经
-// 它获取本节点 ID；mock-dm 以 Address 为监听地址、ServiceKey 为校验密钥，
+// Cluster 是集群节点发现配置（[cluster]）：dispatch 经它查询集群节点表，
+// 调度器启动时也经它获取本节点 ID；当前实现为 dm 服务的 gRPC 客户端
+// （cluster.DM）。mock-dm 以 Address 为监听地址、ServiceKey 为校验密钥，
 // 在本地顶替 dm。
-type DM struct {
-	// Address dm 服务的 unix socket 监听地址。
+type Cluster struct {
+	// Address 发现服务的 unix socket 监听地址（dm 服务）。
 	Address string `mapstructure:"address"`
-	// ServiceKey dm 服务内部接口的服务密钥。
+	// ServiceKey 发现服务内部接口的服务密钥（dm 服务）。
 	ServiceKey string `mapstructure:"service_key"`
 }
 
@@ -57,6 +59,14 @@ type DM struct {
 type Schedule struct {
 	// ReconcileInterval 对账间隔。
 	ReconcileInterval time.Duration `mapstructure:"reconcile_interval"`
+}
+
+// Telemetry 是指标遥测配置（[telemetry]）：otel MeterProvider 的装配与
+// /metrics 端点（Prometheus 文本格式）。装配细节见 telemetry 包。
+type Telemetry struct {
+	// MetricsListen 是 /metrics 的监听地址（host:port）；空 = 不暴露端点
+	//（埋点仍然工作，只是无法抓取）。仅本机抓取时绑定回环地址。
+	MetricsListen string `mapstructure:"metrics_listen"`
 }
 
 // key 描述一个配置项。这张表是配置项的唯一登记处：ini 的键名、命令行参数
@@ -72,9 +82,10 @@ var keys = []key{
 	{"postgres.dsn", "pg-dsn", nil, "PostgreSQL DSN (postgres://user:pass@host:5432/db?sslmode=disable)"},
 	{"redis.addrs", "redis-addrs", []string{"127.0.0.1:6379"}, "Redis node addresses, comma-separated or repeated; the first may carry credentials as user:password@host"},
 	{"redis.db", "redis-db", 0, "Redis database number"},
-	{"dm.address", "dm-address", nil, "dm service unix socket path (dispatch queries the cluster node table and the local node id through it)"},
-	{"dm.service_key", "dm-service-key", nil, "dm service internal API key"},
+	{"cluster.address", "cluster-address", nil, "cluster discovery unix socket path (dispatch queries the cluster node table and the local node id through it; the dm service stub mock-dm listens here)"},
+	{"cluster.service_key", "cluster-service-key", nil, "cluster discovery internal API key (dm service)"},
 	{"schedule.reconcile_interval", "reconcile-interval", 30 * time.Second, "reconciliation interval"},
+	{"telemetry.metrics_listen", "telemetry-metrics-listen", "127.0.0.1:9101", "listen address of the /metrics endpoint (Prometheus text format); empty disables the endpoint"},
 }
 
 // section 返回配置键所属的段。
@@ -120,10 +131,21 @@ func Load(configFile string, fs *pflag.FlagSet) (Config, error) {
 		}
 		// 此时 v 里只有配置文件的键
 		var unknown []string
+		var renamed []string // dm.* → cluster.*：段更名前的配置给出定向提示
 		for _, k := range v.AllKeys() {
-			if !slices.ContainsFunc(keys, func(item key) bool { return item.name == k }) {
-				unknown = append(unknown, k)
+			if slices.ContainsFunc(keys, func(item key) bool { return item.name == k }) {
+				continue
 			}
+			if strings.HasPrefix(k, "dm.") {
+				renamed = append(renamed, k+" → cluster."+strings.TrimPrefix(k, "dm."))
+				continue
+			}
+			unknown = append(unknown, k)
+		}
+		if len(renamed) > 0 {
+			slices.Sort(renamed)
+			return Config{}, fmt.Errorf("config: %s uses renamed keys: %s (the [dm] section is now [cluster]; see config.conf.example)",
+				configFile, strings.Join(renamed, ", "))
 		}
 		if len(unknown) > 0 {
 			slices.Sort(unknown)
@@ -165,11 +187,16 @@ func (p Postgres) Validate() error {
 	return nil
 }
 
-// Validate 校验 dm 服务配置；mock-dm 只用到这一段。
-func (d DM) Validate() error {
-	if d.Address == "" || d.ServiceKey == "" {
-		return errors.New("dm.address and dm.service_key must not be empty")
+// Validate 校验集群节点发现配置；mock-dm 只用到这一段。
+func (c Cluster) Validate() error {
+	if c.Address == "" || c.ServiceKey == "" {
+		return errors.New("cluster.address and cluster.service_key must not be empty")
 	}
+	return nil
+}
+
+// Validate 校验指标遥测配置；空地址 = 不暴露端点（合法）。
+func (t Telemetry) Validate() error {
 	return nil
 }
 
@@ -183,7 +210,7 @@ func (c Config) Validate() error {
 	if len(c.Redis.Addrs) == 0 {
 		errs = append(errs, "redis.addrs must not be empty (comma-separated address list)")
 	}
-	if err := c.DM.Validate(); err != nil {
+	if err := c.Cluster.Validate(); err != nil {
 		errs = append(errs, err.Error())
 	}
 	if c.Schedule.ReconcileInterval <= 0 {

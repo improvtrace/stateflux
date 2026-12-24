@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/improvtrace/stateflux/dispatch"
 	"github.com/improvtrace/stateflux/queue"
@@ -22,7 +24,16 @@ import (
 	"github.com/improvtrace/stateflux/tasks"
 	"github.com/improvtrace/stateflux/tasks/persistents"
 	"github.com/improvtrace/stateflux/tasks/sayhello"
+	"github.com/improvtrace/stateflux/telemetry"
 )
+
+// delayedTasksKey 是 queue 框架的延迟集合 key（queue.Config 未覆盖时的缺省）：
+// 队列积压采样用它统计延迟任务数。
+const delayedTasksKey = "delayed_tasks"
+
+// queueSampleInterval 是队列积压 gauge 的采样周期（README §6：积压类 gauge
+// 固定周期采样，不要求每次入队/出队更新）。
+const queueSampleInterval = 15 * time.Second
 
 // Config 是调度器的组装参数，经 wire（InitializeRuntime）流入各 provider。
 // Repo 由调用方提供（states.Open + states.NewTaskPersistentRepo）。任务清单
@@ -30,8 +41,7 @@ import (
 type Config struct {
 	RedisAddrs        []string
 	RedisDB           int
-	DMAddress         string // dm 服务的 unix socket 监听地址：dispatch 节点表与本节点 ID 来源
-	DMServiceKey      string // dm 服务内部接口的服务密钥
+	ClusterDiscoverer dispatch.ExtClusterDiscoverer // 集群节点发现（dm 服务实现）：节点表与本节点 ID 来源
 	Repo              states.TaskPersistentRepo
 	ReconcileInterval time.Duration // 对账间隔，0 → 30s
 }
@@ -46,16 +56,18 @@ func Run(ctx context.Context, cfg Config) error {
 		slog.Error("schedule: invalid runtime config", "error", err)
 		return err
 	}
-	nodeID, err := dispatch.LocalNodeID(ctx, cfg.DMAddress, cfg.DMServiceKey)
+	if cfg.ClusterDiscoverer == nil {
+		return errors.New("schedule: ClusterDiscoverer is required")
+	}
+	nodeID, err := dispatch.LocalNodeID(ctx, cfg.ClusterDiscoverer)
 	if err != nil {
-		slog.Error("schedule: failed to resolve local node id", "dm_address", cfg.DMAddress, "error", err)
+		slog.Error("schedule: failed to resolve local node id", "error", err)
 		return err
 	}
 	slog.Info("schedule: assembling runtime",
 		"node", nodeID,
 		"redis_addrs", len(cfg.RedisAddrs),
 		"redis_db", cfg.RedisDB,
-		"dm_address", cfg.DMAddress,
 		"reconcile_interval", cfg.ReconcileInterval,
 	)
 	rt, err := InitializeRuntime(cfg, nodeID)
@@ -100,16 +112,65 @@ func Run(ctx context.Context, cfg Config) error {
 	start(&wg, func() error { return rt.Listener.Run(runCtx) })
 	start(&wg, func() error { return rt.CronScheduler.Run(runCtx) })
 	start(&wg, func() error { return rt.Reconciler.Run(runCtx) })
+	start(&wg, func() error { sampleQueues(runCtx, rt.Redis, rt.Repo, rt.Registry, nodeID); return nil })
 	slog.Info("schedule: scheduler running", "node", nodeID, "resources", len(specs))
+
+	// 进程身份与存活（runtime.md：启动置一次，正常停机前置 0）；计数器
+	// 预登记 0，让「无 tick」类告警从启动即可评估
+	m := telemetry.I()
+	m.Up.Record(runCtx, 1)
+	m.StartTimeSeconds.Record(runCtx, float64(time.Now().Unix()))
+	m.RuntimeInfo.Record(runCtx, 1, metric.WithAttributes(attribute.String(telemetry.LabelNode, nodeID)))
+	m.Materialize(runCtx)
 
 	<-ctx.Done()
 	slog.Info("schedule: shutdown initiated", "reason", ctx.Err())
+	m.Up.Record(context.Background(), 0)
 	cancel()
 	wg.Wait()
 	slog.Debug("schedule: scheduler loops stopped")
 	<-rt.Server.Shutdown().Done()
 	slog.Info("schedule: shutdown complete")
 	return ctx.Err()
+}
+
+// sampleQueues 周期采样（runtime.md §1.1：积压与探活按固定周期，不在业务
+// 操作路径上）：队列 LLEN、延迟集合 ZCARD（全局一个 key，queue 标签记集合
+// 名）、PostgreSQL/Redis 探活（失败置 0，不 panic，恢复后自动回 1）。随
+// ctx 取消退出。
+func sampleQueues(ctx context.Context, rdb redis.UniversalClient, repo states.TaskPersistentRepo, reg *tasks.Registry, node string) {
+	ticker := time.NewTicker(queueSampleInterval)
+	defer ticker.Stop()
+	m := telemetry.I()
+	for {
+		for _, ts := range reg.Enabled() {
+			if n, err := rdb.LLen(ctx, dispatch.QueueName(ts.Resource, node)).Result(); err == nil {
+				m.QueuePendingMessages.Record(ctx, n,
+					metric.WithAttributes(attribute.String(telemetry.LabelQueue, dispatch.QueueName(ts.Resource, node))))
+			}
+		}
+		if n, err := rdb.ZCard(ctx, delayedTasksKey).Result(); err == nil {
+			m.QueueDelayedMessages.Record(ctx, n,
+				metric.WithAttributes(attribute.String(telemetry.LabelQueue, delayedTasksKey)))
+		}
+		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := rdb.Ping(pctx).Err(); err == nil {
+			m.RedisUp.Record(ctx, 1)
+		} else {
+			m.RedisUp.Record(ctx, 0)
+		}
+		if _, err := repo.Inflight(pctx, time.Now().Add(-time.Minute), 1); err == nil {
+			m.PostgresUp.Record(ctx, 1)
+		} else {
+			m.PostgresUp.Record(ctx, 0)
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // resourceNames 返回按字典序排列的资源名，供启动日志稳定输出。
@@ -124,8 +185,8 @@ func resourceNames(specs []*tasks.TaskSpec) []string {
 
 // validate 校验组装参数的必填项。
 func (c Config) validate() error {
-	if c.Repo == nil || len(c.RedisAddrs) == 0 || c.DMAddress == "" || c.DMServiceKey == "" {
-		return errors.New("schedule: Repo, RedisAddrs, DMAddress and DMServiceKey are required")
+	if c.Repo == nil || len(c.RedisAddrs) == 0 {
+		return errors.New("schedule: Repo and RedisAddrs are required")
 	}
 	return nil
 }
@@ -144,19 +205,7 @@ func start(wg *sync.WaitGroup, fn func() error) {
 // 路由，任务只会落入目标节点自己的队列。
 func launchWorkers(ctx context.Context, server *queue.Server, reg *tasks.Registry, node string) error {
 	specs := reg.Enabled() // 禁用任务不启动消费者（任务保留在注册表供 Get 查询）
-	errCh := make(chan error, len(specs))
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case err := <-errCh:
-				if err != nil {
-					slog.Error("schedule: worker exited with error", "error", err)
-				}
-			}
-		}
-	}()
+	m := telemetry.I()
 	for _, spec := range specs {
 		concurrency := spec.Concurrency
 		if concurrency <= 0 {
@@ -164,7 +213,27 @@ func launchWorkers(ctx context.Context, server *queue.Server, reg *tasks.Registr
 		}
 		queueName := dispatch.QueueName(spec.Resource, node)
 		worker := server.NewCustomQueueWorker(fmt.Sprintf("%s@%s", spec.Resource, node), concurrency, queueName)
+		// 每个 worker 独立错误通道：错误可按 resource 归属（指标与日志）；
+		// 正常停机的 ErrWorkerQuitGracefully 不计错误
+		errCh := make(chan error, 4)
 		worker.LaunchAsync(errCh)
+		res := spec.Resource
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case err := <-errCh:
+					if err != nil && !errors.Is(err, queue.ErrWorkerQuitGracefully) {
+						m.WorkerErrorsTotal.Add(ctx, 1, metric.WithAttributes(resAttr(res)))
+						slog.Error("schedule: worker exited with error", "resource", res, "error", err)
+					}
+				}
+			}
+		}()
+		resNode := metric.WithAttributes(resAttr(res), attribute.String(telemetry.LabelNode, node))
+		m.Workers.Record(ctx, 1, resNode)
+		m.WorkerConcurrency.Record(ctx, int64(concurrency), metric.WithAttributes(resAttr(res)))
 		slog.Info("schedule: worker launched", "resource", spec.Resource, "queue", queueName, "concurrency", concurrency)
 	}
 	return nil
@@ -182,23 +251,35 @@ func handlers(ctx context.Context, repo states.TaskPersistentRepo, reg *tasks.Re
 		raw := ts.Handler.(func(string, int64) error)
 		resource := ts.Resource
 		out[ts.HandlerName()] = func(payload string, taskID int64) error {
+			m := telemetry.I()
 			start := time.Now()
 			slog.Debug("schedule: task execution started", "resource", resource, "task_id", taskID)
 			err := raw(payload, taskID)
 			elapsed := time.Since(start)
+			result := "succeeded"
 			if err != nil {
+				result = "failed"
 				slog.Warn("schedule: task execution failed",
 					"resource", resource, "task_id", taskID,
 					"duration_ms", elapsed.Milliseconds(), "error", err)
+			} else {
+				slog.Info("schedule: task execution succeeded",
+					"resource", resource, "task_id", taskID,
+					"duration_ms", elapsed.Milliseconds())
+			}
+			res := metric.WithAttributes(resAttr(resource), attribute.String(telemetry.LabelResult, result))
+			m.TaskExecutionsTotal.Add(wctx, 1, res)
+			m.TaskExecutionSeconds.Record(wctx, elapsed.Seconds(), res)
+			if err != nil {
 				return err
 			}
-			slog.Info("schedule: task execution succeeded",
-				"resource", resource, "task_id", taskID,
-				"duration_ms", elapsed.Milliseconds())
 			if taskID != 0 {
 				if werr := repo.MarkTerminal(wctx, taskID, states.TaskOutcomeSucceeded, ""); werr != nil {
+					m.TaskWritebackErrorsTotal.Add(wctx, 1, metric.WithAttributes(resAttr(resource)))
 					slog.Error("schedule: failed to mark task succeeded", "resource", resource, "task_id", taskID, "error", werr)
 				} else {
+					m.TaskRowsTerminalTotal.Add(wctx, 1, metric.WithAttributes(
+						resAttr(resource), attribute.String(telemetry.LabelOutcome, "succeeded")))
 					slog.Debug("schedule: task marked succeeded", "resource", resource, "task_id", taskID)
 				}
 			}
@@ -231,7 +312,8 @@ var ProviderSet = wire.NewSet(
 	wire.Bind(new(persistents.Publisher), new(*dispatch.Dispatcher)),
 )
 
-// Runtime 是 wire 装配出的调度器组件集，生命周期由 Run 编排。
+// Runtime 是 wire 装配出的调度器组件集，生命周期由 Run 编排。Redis 是共享
+// 客户端（队列/水位/账本/定时锁共用），供运行期指标采样（队列积压等）。
 type Runtime struct {
 	Repo          states.TaskPersistentRepo
 	Registry      *tasks.Registry
@@ -239,6 +321,7 @@ type Runtime struct {
 	Listener      *Listener
 	CronScheduler *CronScheduler
 	Reconciler    *states.Reconciler
+	Redis         redis.UniversalClient
 }
 
 // NewSpecs 汇总任务清单——任务注册的直接维护点：新增任务 = 在 tasks/ 下
@@ -292,9 +375,9 @@ func provideLedger(rdb redis.UniversalClient) *states.Ledger {
 	return states.NewLedger(rdb, "")
 }
 
-// provideDispatcher 构造发布器：节点表经 dm 服务监听地址（unix socket）查询。
+// provideDispatcher 构造发布器：节点表经集群节点发现（Config 注入）查询。
 func provideDispatcher(server *queue.Server, cfg Config) *dispatch.Dispatcher {
-	return dispatch.New(server, cfg.DMAddress, cfg.DMServiceKey)
+	return dispatch.New(server, cfg.ClusterDiscoverer)
 }
 
 // provideListener 构造事件总线（缺省缓冲）。

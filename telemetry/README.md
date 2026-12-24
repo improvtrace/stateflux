@@ -2,11 +2,12 @@
 
 本目录定义 stateflux 的指标契约：名称、类型、单位、标签、语义、采集点、查询
 与告警建议。`catalog.go` 是机器可读的唯一清单（埋点代码引用其中的名称与标签
-常量），本目录的 Markdown 是评审与运维使用的完整说明。
+常量），本目录的 Markdown 是评审与运维使用的完整说明。契约与埋点仪器、SDK
+装配（`GET /metrics` 端点）同属 `telemetry` 包（catalog.go / instruments.go /
+telemetry.go）。
 
-> 当前状态：**只有定义，尚未埋点与导出**。落地时按 P0 → P1 → P2 分批接入；
-> 指标名与标签一经发布即为兼容契约，不得随意重命名。语义变化应新增指标，
-> 旧指标标记废弃。
+> 当前状态：**63 个指标已全部埋点并经 otel 导出**。指标名与标签一经发布即
+> 为兼容契约，不得随意重命名。语义变化应新增指标，旧指标标记废弃。
 
 ## 1. 设计原则
 
@@ -73,7 +74,7 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 | `stage` | 处理阶段 | `factory` / `dispatch` / `lookup` / `create` / `claim` / `mark_dispatched` / `ledger` / `inflight` / `backend_state` / `requeue` / `mark_terminal` | 固定枚举（按指标） |
 | `outcome` | 任务终态 | `succeeded` / `failed` / `dead` / `requeued` | 固定枚举 |
 | `operation` | 数据库/账本/broker 操作 | `create` / `get` / `claim` / `mark_dispatched` / `mark_terminal` / `requeue` / `inflight` / `record` / `lookup` / `delete` / `publish` / `consume` | 固定枚举（按指标） |
-| `method` | dm RPC 方法 | `list_cluster_nodes_status` | 固定枚举 |
+| `method` | dm RPC 方法 | `list_cluster_nodes` | 固定枚举 |
 | `state` | 节点在线状态 | `online` / `offline` | 固定枚举 |
 | `event` | 调度事件类型 | `cron` | 固定枚举 |
 | `kind` | 任务种类 | `durable` / `stateless` | 固定枚举 |
@@ -128,15 +129,16 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 
 ## 6. 暴露与采集
 
-- **端点（建议）**：`GET /metrics`（Prometheus 文本格式）；每个 stateflux 进程
-  一个 target，不要通过网关聚合后再抓取。当前仓库尚未提供该端点，接入埋点时
-  一并实现。
+- **端点**：`GET /metrics`（Prometheus 文本格式），由 `[telemetry]
+  metrics_listen` 配置监听地址（置空关闭端点）；每个 stateflux 进程一个
+  target，不要通过网关聚合后再抓取。
 - **身份**：抓取目标上的 `stateflux_runtime_info{node="node-1"}` 提供节点身份；
   需要按节点聚合时用该标签与业务指标做 `group_left` 关联，而不是给所有指标都
   加 `node`。
-- **OpenTelemetry**：若后续改用 OTel SDK，指标名映射为
-  `stateflux.cron.ticks`（去掉 `_total`，点号分层），导出到 Prometheus 时再
-  还原为下划线命名；语义与标签保持不变。
+- **OpenTelemetry**：埋点经 otel API（`telemetry.Instruments`，惰性绑定全局
+  MeterProvider）；otel 仪器名与本文档的指标名**完全一致**（下划线形式），
+  导出端按 `UnderscoreEscapingWithoutSuffixes` 原样输出——`/metrics` 里的
+  指标名即契约名，无名称转换。语义与标签保持不变。
 - **采样**：队列积压类 Gauge（`stateflux_queue_pending_messages`、
   `stateflux_queue_delayed_messages`）在抓取时或固定周期采样，不要求每次
   入队/出队都更新；其余 Counter/Histogram 在事件发生时同步更新。
@@ -168,7 +170,7 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 
 1. 先在 `catalog.go` 登记名称常量与 `Metric` 定义；
 2. 在同目录对应组件文档补充语义、采集点、查询与告警；
-3. 埋点代码只引用 `metrics.*` 常量，不写裸字符串；
-4. `go test ./metrics/` 会校验命名前缀、类型后缀、标签白名单、优先级与
+3. 埋点代码只引用 `telemetry.*` 常量，不写裸字符串；
+4. `go test ./telemetry/` 会校验命名前缀、类型后缀、标签白名单、优先级与
    核心链路覆盖；
 5. 删除或重命名指标属于破坏性变更，必须先确认没有看板/告警依赖。

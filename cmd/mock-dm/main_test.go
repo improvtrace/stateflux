@@ -62,7 +62,9 @@ func startMock(t *testing.T, address string, nodes int, nodeID string) func() er
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
-	go func() { errCh <- run(ctx, config.DM{Address: address, ServiceKey: testKey}, nodes, nodeID, io.Discard) }()
+	go func() {
+		errCh <- run(ctx, config.Cluster{Address: address, ServiceKey: testKey}, nodes, nodeID, io.Discard)
+	}()
 	waitReachable(t, address)
 	stop := sync.OnceValue(func() error {
 		cancel()
@@ -258,7 +260,7 @@ func TestListen(t *testing.T) {
 	})
 }
 
-// TestRootCmd 断言命令装配：复用配置文件的 [dm] 段、--nodes 决定节点数，以及
+// TestRootCmd 断言命令装配：复用配置文件的 [cluster] 段、--nodes 决定节点数，以及
 // 启动前拒绝非法参数。
 func TestRootCmd(t *testing.T) {
 	assert.Equal(t, "1", newRootCmd().Flags().Lookup("nodes").DefValue, "--nodes 默认单节点")
@@ -267,8 +269,8 @@ func TestRootCmd(t *testing.T) {
 	t.Run("复用配置文件的 dm 段并指定本节点", func(t *testing.T) {
 		address := sockPath(t)
 		file := filepath.Join(t.TempDir(), "stateflux.conf")
-		// 与 stateflux.conf 同形：mock-dm 只取 [dm] 段
-		ini := fmt.Sprintf("[dm]\naddress = %s\nservice_key = %s\n", address, testKey)
+		// 与 stateflux.conf 同形：mock-dm 只取 [cluster] 段
+		ini := fmt.Sprintf("[cluster]\naddress = %s\nservice_key = %s\n", address, testKey)
 		if err := os.WriteFile(file, []byte(ini), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -309,9 +311,9 @@ func TestRootCmd(t *testing.T) {
 		args []string
 		want string
 	}{
-		"节点数必须为正": {args: []string{"--dm-address", "/tmp/x.sock", "--dm-service-key", "k", "--nodes", "0"}, want: "--nodes must be positive"},
-		"本节点须在表内": {args: []string{"--dm-address", "/tmp/x.sock", "--dm-service-key", "k", "--nodes", "2", "--node-id", "node-3"}, want: "not in the generated table"},
-		"dm 段必填":  {args: nil, want: "dm.address and dm.service_key must not be empty"},
+		"节点数必须为正":     {args: []string{"--cluster-address", "/tmp/x.sock", "--cluster-service-key", "k", "--nodes", "0"}, want: "--nodes must be positive"},
+		"本节点须在表内":     {args: []string{"--cluster-address", "/tmp/x.sock", "--cluster-service-key", "k", "--nodes", "2", "--node-id", "node-3"}, want: "not in the generated table"},
+		"cluster 段必填": {args: nil, want: "cluster.address and cluster.service_key must not be empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := newRootCmd()

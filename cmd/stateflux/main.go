@@ -15,8 +15,10 @@ import (
 	"github.com/spf13/cobra"
 
 	schedule "github.com/improvtrace/stateflux"
+	"github.com/improvtrace/stateflux/cluster"
 	"github.com/improvtrace/stateflux/config"
 	"github.com/improvtrace/stateflux/states"
+	"github.com/improvtrace/stateflux/telemetry"
 )
 
 func main() {
@@ -43,7 +45,7 @@ func newRootCmd() *cobra.Command {
 
   # Run with flags only
   stateflux --pg-dsn postgres://user:pass@host:5432/stateflux?sslmode=disable \
-    --dm-address /tmp/pam/dm.sock --dm-service-key <key>
+    --cluster-address /tmp/pam/dm.sock --cluster-service-key <key>
 
   # Enable debug logs (queue internals, per-row publishing)
   stateflux --config stateflux.conf --log-level debug`,
@@ -65,9 +67,16 @@ func newRootCmd() *cobra.Command {
 			slog.Info("stateflux: starting",
 				"redis_addrs", len(cfg.Redis.Addrs),
 				"redis_db", cfg.Redis.DB,
-				"dm_address", cfg.DM.Address,
+				"cluster_address", cfg.Cluster.Address,
 				"reconcile_interval", cfg.Schedule.ReconcileInterval,
 			)
+			// 遥测先于一切组件装配：指标仪器惰性绑定全局 provider，必须先切到
+			// SDK（端口被占用等装配失败启动即失败）
+			tel, err := telemetry.Setup(cmd.Context(), telemetry.Config{Listen: cfg.Telemetry.MetricsListen})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tel.Shutdown(context.Background()) }()
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			if err := run(ctx, cfg); err != nil && !errors.Is(err, context.Canceled) {
@@ -106,7 +115,9 @@ func setupLogger(level, format string) error {
 	return nil
 }
 
-// run 打开数据库并运行调度器，阻塞直到 ctx 取消。
+// run 打开数据库并运行调度器，阻塞直到 ctx 取消。集群节点发现经 dm 服务的
+// gRPC 客户端（cluster.DM）实现：客户端由本函数构造与关闭，调度器只经
+// dispatch.ExtClusterDiscoverer 接口使用。
 func run(ctx context.Context, cfg config.Config) error {
 	client, err := states.Open(ctx, cfg.Postgres.DSN)
 	if err != nil {
@@ -114,12 +125,14 @@ func run(ctx context.Context, cfg config.Config) error {
 	}
 	defer func() { _ = client.Close() }()
 
+	dm := cluster.NewDM(cfg.Cluster.Address, cfg.Cluster.ServiceKey)
+	defer func() { _ = dm.Close() }()
+
 	slog.Info("stateflux: scheduler starting")
 	err = schedule.Run(ctx, schedule.Config{
 		RedisAddrs:        cfg.Redis.Addrs,
 		RedisDB:           cfg.Redis.DB,
-		DMAddress:         cfg.DM.Address,
-		DMServiceKey:      cfg.DM.ServiceKey,
+		ClusterDiscoverer: dm,
 		Repo:              states.NewTaskPersistentRepo(client),
 		ReconcileInterval: cfg.Schedule.ReconcileInterval,
 	})

@@ -75,16 +75,17 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 │   └── mock-dm/                  # [已实装] dm 服务的本地桩（cobra）：按节点数自动生成集群节点表
 ├── config/                       # [已实装] 配置：config.go + config.conf.example（ini）
 ├── api/dm/                       # dm 服务集群节点查询接口的精简 proto 与生成码（dispatch 节点表来源）
+├── cluster/                      # [已实装] 集群节点发现的 gRPC 实现：dm 服务客户端（unix socket 懒连接 + 服务密钥拦截器）
 ├── dispatch/                     # [已实装] 发布器：节点匹配 + 分节点路由
 │   ├── dispatcher.go             #   Dispatch：空 RoutingKey 经节点表匹配生成 queue:<resource>/<node>；返回 AsyncResult
 │   ├── persistent.go             #   持久化转发协议：AttributePersistent → persistent_forward（仅 leader）
-│   ├── nodes.go                  #   节点表拉取（dm）+ TTL 缓存；QueueName/Attribute headers 约定
-│   └── dm.go                     #   dm 客户端：unix socket 懒连接 + 服务密钥拦截器
+│   ├── nodes.go                  #   节点表 TTL 缓存；QueueName/Attribute headers 约定
+│   └── discoverer.go             #   ExtClusterDiscoverer 接口（集群节点发现的抽象）+ LocalNodeID
 ├── wire.go                       # [已实装] InitializeRuntime 注入器（wireinject）
 ├── wire_gen.go                   # wire 生成物
 ├── scheduler.go                  # [已实装] 事件总线 Listener + CronScheduler + 发布通道 Publisher（两阶段）
 ├── entry.go                      # [已实装] Config + Run（生命周期编排）+ wire 装配集（ProviderSet/Runtime/NewSpecs）
-├── examples/                     # 场景化集成测试（见 examples/README.md）
+├── tasks/example/                # 测试任务实例：一目录一实例，实例相互独立（integration 标签，见 tasks/example/README.md）
 ├── docs/
 │   ├── DESIGN.md                 # 本文档：设计与决策记录
 │   └── task_biz_example.md       # 业务任务表示例（task_biz_examples）schema 定义
@@ -183,10 +184,10 @@ type Publisher struct{ repo, disp, reg, ledger, node }
 // 另一类调用方：CronScheduler 的非 Durable 任务自组 Signature 直发，不过表。
 type Dispatcher struct {
 	server *queue.Server
-	nodes  *nodeTable // 经 dm 服务拉取（内置客户端，见 dm.go），固定 TTL 缓存
+	nodes  *nodeTable // 经 ExtClusterDiscoverer 拉取（实现见 cluster 包），固定 TTL 缓存
 }
 
-func New(server *queue.Server, ci *cluster.ClusterInfo) *Dispatcher
+func New(server *queue.Server, d ExtClusterDiscoverer) *Dispatcher
 
 // Dispatch：RoutingKey 为空时先 attachRoutingKey，已指定的直接投递；
 // 返回本次投递的 AsyncResult（经 GetState 查询状态）。
@@ -244,8 +245,9 @@ RoutingKey 留空）经 dispatcher 直发。
 
 ### 3.7 entry.go — 组装与生命周期
 
-实装为 `Config`（RedisAddrs/Repo/DMAddress/ReconcileInterval）+
-`Run(ctx, cfg)`；本节点 ID 不在配置里，启动时经 dm 的
+实装为 `Config`（RedisAddrs/Repo/ClusterDiscoverer/ReconcileInterval）+
+`Run(ctx, cfg)`；本节点 ID 不在配置里，启动时经集群节点发现
+（`Config.ClusterDiscoverer`，实现为 cluster 包的 dm 服务客户端）的
 `ListClusterNodesStatus` 响应（`node_id`）获取。wire 装配集（`ProviderSet`/
 `Runtime`/`NewSpecs` 与各 provider）与 `Run` 同在 `entry.go`。与伪代码的差异：
 handler 包装为**成功内联回写**——执行成功
@@ -297,8 +299,8 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   OnSuccess/OnError/ChordCallback，接受其丢失窗口（失败有 error 日志可观测）；
   表内派生机制（callback 列 + 终态同事务派生）后置，需要时再实装。
 - **D6 示例场景：资产巡检 fan-out**（cron 生成批次 + 落表发布 + 并发消费）
-  曾以框架内置业务任务的形式实装，现已移除：框架不内置业务任务，示例场景
-  在 `examples/` 内以场景自带任务定义自包含。
+  曾以框架内置业务任务的形式实装，现已移除：框架不内置业务任务，测试任务
+  实例在 `tasks/example/`（integration 标签）内按目录提供相互独立的实例。
 - **D7 队列划分：资源×节点静态约定**（原 QueueSpec/队列名注册已随
   StateScheduler 移除）。队列名统一由 `dispatch.QueueName(resource, node)`
   生成，发布与消费两侧共用，无独立注册点；消费并发随
@@ -378,6 +380,25 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   NewSpecs 注册内置演示任务 sayhello（@every 30s 问候语，非 Durable 直发，
   一目录一任务的在库样板）——修订 D6 的绝对化表述：框架不内置真实业务任务，
   保留一个最小演示任务。
+
+- **D20 指标采集：otel API 埋点 + Prometheus 端点**。契约与装配同属
+  `telemetry` 包：catalog 为唯一清单，`telemetry.Instruments` 以 otel API
+  构建 63 个仪器（惰性绑定全局 MeterProvider，未装配 SDK 时 no-op 零开销）；
+  `telemetry.Setup` 是唯一 SDK 装配点（Prometheus reader + `GET /metrics`，
+  `[telemetry] metrics_listen` 配置，置空关闭端点）。otel 仪器名与契约名完全
+  一致（下划线形式），导出按 `UnderscoreEscapingWithoutSuffixes` 原样输出
+  ——无名称转换，同包契约回归测试钉住。计数器启动时预登记 0
+  （Prometheus 只导出已观测 family，让「无 tick」类告警从启动即可评估）；
+  直方图不预登记（0 观测会污染 _sum/_count），首次观测后出现。积压 gauge
+  与依赖探活按固定周期采样（runtime.md §1.1）。
+- **D21 集群节点发现抽象：dispatch.ExtClusterDiscoverer**。dm 服务客户端
+  移至 `cluster` 包（`cluster.DM`，实现该接口），dispatch 只依赖接口——
+  节点匹配与路由不感知发现服务的传输与鉴权（测试以内存假实现注入，集成
+  harness 经真实 unix socket + 服务密钥路径）。配置段 `[dm]` 更名
+  `[cluster]`（`config.Load` 对旧段给出定向改名提示），flag 同步为
+  `--cluster-address/--cluster-service-key`；本节点 ID 经接口查询
+  （`dispatch.LocalNodeID(ctx, d)`），发现客户端由 cmd 构造与关闭，库不
+  持有生命周期。
 
 ### 后续待做（无待决项）
 

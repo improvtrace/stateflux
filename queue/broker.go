@@ -15,7 +15,18 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/improvtrace/stateflux/telemetry"
 )
+
+// brokerErr 记录一次 broker 操作失败（operation: consume/publish/requeue/
+// delayed_requeue/unmarshal）。
+func brokerErr(ctx context.Context, operation string) {
+	telemetry.I().QueueBrokerErrorsTotal.Add(ctx, 1,
+		metric.WithAttributes(attribute.String(telemetry.LabelOperation, operation)))
+}
 
 // Broker - a common interface for all brokers
 type Broker interface {
@@ -164,7 +175,11 @@ const defaultRedisDelayedTasksKey = "delayed_tasks"
 // RedisBroker represents a Redis broker
 type RedisBroker struct {
 	BaseBroker
-	rclient              redis.UniversalClient
+	rclient redis.UniversalClient
+	// startMu 序列化 StartConsuming 的 WaitGroup.Add 与 StopConsuming 的
+	// Wait：Add 与 Wait 并发是未定义行为（Wait 可能在 Add 前返回，漏等
+	// 消费协程）——停机语义与竞态都靠这个顺序保证。
+	startMu              sync.Mutex
 	consumingWG          sync.WaitGroup // wait group to make sure whole consumption completes
 	processingWG         sync.WaitGroup // use wait group to make sure task processing completes
 	delayedWG            sync.WaitGroup
@@ -189,7 +204,10 @@ func NewRedisBrokerWithClient(cnf *Config, client redis.UniversalClient) Broker 
 
 // StartConsuming enters a loop and waits for incoming messages
 func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskProcessor TaskProcessor) (bool, error) {
+	b.startMu.Lock()
 	b.consumingWG.Add(1)
+	b.delayedWG.Add(1)
+	b.startMu.Unlock()
 	defer b.consumingWG.Done()
 
 	if concurrency < 1 {
@@ -225,6 +243,7 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 	// A receiving goroutine keeps popping messages from the queue by BLPOP
 	// If the message is valid and can be unmarshaled into a proper structure
 	// we send it to the deliveries channel
+	queueName := getQueue(b.GetConfig(), taskProcessor)
 	go func() {
 
 		slog.Info("waiting for messages. to exit press CTRL+C")
@@ -236,14 +255,17 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 				close(deliveries)
 				return
 			case <-pool:
-				task, err := b.nextTask(getQueue(b.GetConfig(), taskProcessor))
+				task, err := b.nextTask(queueName)
 				// redis.Nil means the BLPOP timed out on an empty queue;
 				// context.Canceled means the broker is shutting down —
 				// anything else is a real failure and must not be silent
 				if err != nil && !errors.Is(err, redis.Nil) && !errors.Is(err, context.Canceled) {
+					brokerErr(b.ctx, "consume")
 					slog.Error("failed to fetch task", "error", err)
 				}
 				if len(task) > 0 {
+					telemetry.I().QueueMessagesReceivedTotal.Add(b.ctx, 1,
+						metric.WithAttributes(attribute.String(telemetry.LabelQueue, queueName)))
 					// the send must be cancellable: if consume() already
 					// returned (error path) nothing drains deliveries and a
 					// plain send would block forever with a popped task
@@ -263,7 +285,6 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 
 	// A goroutine to watch for delayed tasks and push them to deliveries
 	// channel for consumption by the worker
-	b.delayedWG.Add(1)
 	go func() {
 		defer b.delayedWG.Done()
 
@@ -290,6 +311,7 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 				}
 
 				if err := b.Publish(b.ctx, signature); err != nil {
+					brokerErr(b.ctx, "publish")
 					slog.Error("failed to publish delayed task", "error", err)
 					// the task was already removed from the delayed set by
 					// nextDelayedTask; put it back (due immediately) so it is
@@ -298,6 +320,7 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 						Score:  float64(time.Now().UnixNano()),
 						Member: task,
 					}).Err(); zerr != nil {
+						brokerErr(b.ctx, "delayed_requeue")
 						slog.Error("failed to requeue delayed task", "error", zerr)
 					}
 				}
@@ -322,10 +345,12 @@ func (b *RedisBroker) StartConsuming(consumerTag string, concurrency int, taskPr
 // It does not close the redis client: the caller owns its lifecycle.
 func (b *RedisBroker) StopConsuming() {
 	b.BaseBroker.StopConsuming()
-	// Waiting for the delayed tasks goroutine to have stopped
+	// Waiting for the delayed tasks goroutine and consumption to finish；先于
+	// Wait 取锁，保证本端的 Wait 不会越过对端的 Add（Add/Wait 并发未定义）
+	b.startMu.Lock()
 	b.delayedWG.Wait()
-	// Waiting for consumption to finish
 	b.consumingWG.Wait()
+	b.startMu.Unlock()
 }
 
 // Publish places a new message on the default queue
@@ -467,6 +492,7 @@ func (b *RedisBroker) consumeOne(delivery []byte, taskProcessor TaskProcessor) e
 			// the message was already popped by BLPOP, a silent failure here
 			// would lose it entirely — surface the error so it is observable
 			// and triggers the reconnect/retry path
+			brokerErr(b.ctx, "requeue")
 			slog.Error("failed to requeue unregistered task", "error", err)
 			return err
 		}

@@ -7,6 +7,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/improvtrace/stateflux/telemetry"
 )
 
 // Signature headers 键（Attribute 前缀，attachRoutingKey 的路由依据）：
@@ -71,18 +76,18 @@ func ParseLabels(s string) (map[string][]string, error) {
 	return labels, nil
 }
 
-// nodeTable 是 Dispatcher 内置的集群节点表：经 dm 服务查询（unix socket 懒
-// 连接 + 服务密钥拦截器，见 dm.go），按 TTL 固定时间失效，失效后首次访问时
+// nodeTable 是 Dispatcher 内置的集群节点表：经集群节点发现（ExtClusterDiscoverer，
+// dm 服务实现，见 cluster 包）查询，按 TTL 固定时间失效，失效后首次访问时
 // 重取。表为只读共享，取到空列表同样缓存一个 TTL。
 type nodeTable struct {
 	mu      sync.Mutex
-	dm      *dmCluster
+	d       ExtClusterDiscoverer
 	nodes   map[string]Node // 按 ID 索引
 	fetched time.Time       // 上次刷新时间，IsZero 表示尚未取过
 }
 
-func newNodeTable(address, serviceKey string) *nodeTable {
-	return &nodeTable{dm: newDMCluster(address, serviceKey)}
+func newNodeTable(d ExtClusterDiscoverer) *nodeTable {
+	return &nodeTable{d: d}
 }
 
 // get 返回节点表（只读），缓存失效时先刷新；刷新失败不清空旧表，返回错误
@@ -92,31 +97,37 @@ func (t *nodeTable) get(ctx context.Context) (map[string]Node, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.nodes != nil && time.Since(t.fetched) < nodeTableTTL {
+		age := time.Since(t.fetched)
 		slog.Debug("dispatch: node table cache hit",
-			"nodes", len(t.nodes), "age", time.Since(t.fetched).Truncate(time.Millisecond))
+			"nodes", len(t.nodes), "age", age.Truncate(time.Millisecond))
+		telemetry.I().DispatchNodeTableAgeSeconds.Record(ctx, age.Seconds())
 		return t.nodes, nil
 	}
+	m := telemetry.I()
 	start := time.Now()
-	resp, err := t.dm.listClusterNodesStatus(ctx)
+	discovered, err := t.d.ListClusterNodes(ctx)
 	if err != nil {
+		m.DispatchNodeTableRefreshesTotal.Add(ctx, 1,
+			metric.WithAttributes(attribute.String(telemetry.LabelResult, "error")))
 		return nil, fmt.Errorf("dispatch: query cluster nodes: %w", err)
 	}
-	nodes := make(map[string]Node, len(resp.Nodes))
+	nodes := make(map[string]Node, len(discovered.Nodes))
 	online := 0
-	for _, n := range resp.Nodes {
-		if n.GetOnline() {
+	for _, n := range discovered.Nodes {
+		if n.Online {
 			online++
 		}
-		nodes[n.GetId()] = Node{
-			Id:     n.GetId(),
-			Name:   n.GetName(),
-			Ip:     n.GetIp(),
-			Role:   n.GetRole(),
-			Online: n.GetOnline(),
-		}
+		nodes[n.Id] = n
 	}
 	t.nodes = nodes
 	t.fetched = time.Now()
+	m.DispatchNodeTableRefreshesTotal.Add(ctx, 1,
+		metric.WithAttributes(attribute.String(telemetry.LabelResult, "ok")))
+	m.DispatchNodeTableRefreshSeconds.Record(ctx, time.Since(start).Seconds())
+	m.DispatchNodeTableNodes.Record(ctx, int64(online),
+		metric.WithAttributes(attribute.String(telemetry.LabelState, "online")))
+	m.DispatchNodeTableNodes.Record(ctx, int64(len(nodes)-online),
+		metric.WithAttributes(attribute.String(telemetry.LabelState, "offline")))
 	slog.Debug("dispatch: node table refreshed",
 		"nodes", len(nodes), "online", online, "duration_ms", time.Since(start).Milliseconds())
 	return nodes, nil

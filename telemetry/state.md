@@ -97,7 +97,7 @@ sum by (stage) (rate(stateflux_reconcile_errors_total[5m]))
 | `stateflux_task_rows_created_total` | counter / rows | `resource`, `result` | P1 | `Create` 落表结果。`result=created` 为新建，`duplicate` 为幂等键冲突返回已有行（重复 tick 的正常表现）。落表失败计 `db_operations_total{operation="create",result="error"}`。 |
 | `stateflux_task_rows_claimed_total` | counter / rows | `resource` | P1 | `ClaimPending` 认领成功的行数，按行资源计数。与 `publish_rows_claimed_total` 的区别：后者按批次计总量，本指标可按资源拆分。 |
 | `stateflux_task_rows_terminal_total` | counter / rows | `resource`, `outcome` | P1 | 写入终态的行数，`outcome=succeeded/failed/dead`。成功主要来自 handler 内联回写，失败/未知来自对账。 |
-| `stateflux_task_rows_requeued_total` | counter / rows | `resource`, `reason` | P1 | `Requeue` 回 pending 的行数。`reason=publish_failure`（发布侧组装/投递失败）或 `missing_state`（对账查不到终态）。与 `publish_rows_requeued_total` 互补：前者按行资源，后者按发布批次。 |
+| `stateflux_task_rows_requeued_total` | counter / rows | `resource`, `reason` | P1 | `Requeue` 回 pending 的行数。`reason=publish_failure`（发布侧组装/投递失败）、`missing_state`（对账查不到终态）或 `backend_state_error`（对账查询 backend 状态失败，保守回 pending）。与 `publish_rows_requeued_total` 互补：前者按行资源，后者按发布批次。 |
 | `stateflux_db_operations_total` | counter / 1 | `operation`, `result` | P0 | `task_persistents` 操作次数与结果。`operation=create/get/claim/mark_dispatched/mark_terminal/requeue/inflight`；`result=ok/error`。 |
 | `stateflux_db_operation_seconds` | histogram / seconds | `operation` | P0 | `task_persistents` 操作耗时。`claim` 含 `FOR UPDATE SKIP LOCKED` 事务，`inflight` 为扫描查询；P95 升高会直接拖慢发布与对账。 |
 | `stateflux_ledger_operations_total` | counter / 1 | `operation`, `result` | P0 | Redis 账本操作。`operation=record`（发布后记账）、`lookup`（按 UUID 查 taskID）、`delete`（终态清理）；`result=ok/error`。账本只是加速索引，失败不阻断主流程，但持续错误会影响排障。 |

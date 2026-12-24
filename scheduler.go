@@ -10,12 +10,27 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/improvtrace/stateflux/dispatch"
 	"github.com/improvtrace/stateflux/queue"
 	"github.com/improvtrace/stateflux/states"
 	"github.com/improvtrace/stateflux/tasks"
+	"github.com/improvtrace/stateflux/telemetry"
 )
+
+// 触发来源标签值（metrics 契约的 trigger 枚举）：发布批次由 cron 定时与
+// recovery 恢复通道两类调用方进入 Publisher。
+const (
+	triggerCron     = "cron"
+	triggerRecovery = "recovery"
+)
+
+// resAttr 构造 resource 标签。
+func resAttr(resource string) attribute.KeyValue {
+	return attribute.String(telemetry.LabelResource, resource)
+}
 
 // defaultListenerBuffer 是事件缓冲大小。缓冲满时事件被丢弃（见 Emit），
 // 大小只需覆盖一个触发周期内的事件量。
@@ -73,12 +88,28 @@ func (l *Listener) Register(h Handler) {
 func (l *Listener) Emit(ev Event) bool {
 	select {
 	case l.ch <- ev:
+		countEvent(telemetry.I().CronEventsEmittedTotal, ev)
 		return true
 	default:
 		slog.Warn("schedule: event dropped, listener buffer is full",
 			"event", eventName(ev), "buffer", cap(l.ch))
+		countEvent(telemetry.I().CronEventsDroppedTotal, ev)
 		return false
 	}
+}
+
+// eventResourceAttr 提取事件资源的标签（非 CronEvent 时 resource 为空串，
+// 计数归入无资源事件——当前事件集合只有 CronEvent）。
+func eventResourceAttr(ev Event) attribute.KeyValue {
+	if ce, ok := ev.(CronEvent); ok {
+		return resAttr(ce.Resource)
+	}
+	return attribute.String(telemetry.LabelResource, "")
+}
+
+// countEvent 按 CronEvent 资源累计事件计数。
+func countEvent(c metric.Float64Counter, ev Event) {
+	c.Add(context.Background(), 1, metric.WithAttributes(eventResourceAttr(ev)))
 }
 
 // Run 消费并分发事件直到 ctx 取消。单个 handler panic 被捕获记日志，
@@ -92,6 +123,8 @@ func (l *Listener) Run(ctx context.Context) error {
 			return ctx.Err()
 		case ev := <-l.ch:
 			slog.Debug("schedule: listener received event", "event", eventName(ev), "handlers", len(l.handlers))
+			telemetry.I().ListenerEventsTotal.Add(ctx, 1,
+				metric.WithAttributes(attribute.String(telemetry.LabelEvent, "cron")))
 			for _, h := range l.handlers {
 				l.dispatch(ctx, h, ev)
 			}
@@ -103,6 +136,8 @@ func (l *Listener) Run(ctx context.Context) error {
 func (l *Listener) dispatch(ctx context.Context, h Handler, ev Event) {
 	defer func() {
 		if r := recover(); r != nil {
+			telemetry.I().ListenerHandlerPanicsTotal.Add(ctx, 1,
+				metric.WithAttributes(attribute.String(telemetry.LabelHandler, h.Name())))
 			slog.Error("schedule: recovered panic while handling event",
 				"handler", h.Name(), "event", eventName(ev), "panic", r)
 		}
@@ -170,16 +205,23 @@ func NewCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispat
 
 // fire 抢锁后发 CronEvent。抢锁失败（他节点已触发）记 debug 后丢弃。
 func (s *CronScheduler) fire(ts *tasks.TaskSpec) {
+	m := telemetry.I()
+	ctx := context.Background()
+	res := metric.WithAttributes(resAttr(ts.Resource))
 	slog.Debug("schedule: cron tick", "resource", ts.Resource, "node", s.node)
-	ok, err := s.rdb.SetNX(context.Background(), "schedule_stable:cron:"+ts.Resource, s.node, cronLockTTLFor(ts.Cron)).Result()
+	m.CronTicksTotal.Add(ctx, 1, res)
+	ok, err := s.rdb.SetNX(ctx, "schedule_stable:cron:"+ts.Resource, s.node, cronLockTTLFor(ts.Cron)).Result()
 	if err != nil {
+		m.CronLockErrorsTotal.Add(ctx, 1, res)
 		slog.Error("schedule: failed to acquire cron lock", "resource", ts.Resource, "error", err)
 		return
 	}
 	if !ok {
+		m.CronLockSkippedTotal.Add(ctx, 1, res)
 		slog.Debug("schedule: cron tick skipped, lock held by another node", "resource", ts.Resource)
 		return
 	}
+	m.CronLockAcquiredTotal.Add(ctx, 1, res)
 	if s.listener.Emit(CronEvent{Resource: ts.Resource}) {
 		slog.Debug("schedule: cron event emitted", "resource", ts.Resource)
 	}
@@ -191,28 +233,50 @@ func (s *CronScheduler) Name() string { return "cron" }
 // HandleEvent 处理定时事件：非 Durable 直发；Durable 经 factory 生成批次，
 // 由 publisher 落表后发布。
 func (s *CronScheduler) HandleEvent(ctx context.Context, ev Event) {
+	m := telemetry.I()
 	ce, ok := ev.(CronEvent)
 	if !ok {
 		slog.Warn("schedule: unexpected event type", "type", fmt.Sprintf("%T", ev))
 		return
 	}
 	start := time.Now()
+	result := "ok"
+	defer func() {
+		m.CronEventHandleSeconds.Record(ctx, time.Since(start).Seconds(),
+			metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelResult, result)))
+	}()
 	ts, ok := s.reg.Get(ce.Resource)
 	if !ok {
+		m.CronEventErrorsTotal.Add(ctx, 1,
+			metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelStage, "lookup")))
 		slog.Warn("schedule: event for unregistered resource", "resource", ce.Resource)
 		return
 	}
 	if !ts.Durable {
 		if _, err := s.disp.Dispatch(ctx, s.statelessSignature(ts)); err != nil {
+			result = "error"
+			m.CronEventErrorsTotal.Add(ctx, 1,
+				metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelStage, "dispatch")))
+			m.PublishTasksTotal.Add(ctx, 1, metric.WithAttributes(
+				resAttr(ce.Resource),
+				attribute.String(telemetry.LabelKind, "stateless"),
+				attribute.String(telemetry.LabelResult, "error")))
 			slog.Error("schedule: failed to dispatch stateless task", "resource", ts.Resource, "error", err)
 			return
 		}
+		m.PublishTasksTotal.Add(ctx, 1, metric.WithAttributes(
+			resAttr(ce.Resource),
+			attribute.String(telemetry.LabelKind, "stateless"),
+			attribute.String(telemetry.LabelResult, "ok")))
 		slog.Info("schedule: stateless task dispatched",
 			"resource", ts.Resource, "duration_ms", time.Since(start).Milliseconds())
 		return
 	}
 	dts, err := ts.Factory.Generate(ctx, ts.FactoryBatch)
 	if err != nil {
+		result = "error"
+		m.CronEventErrorsTotal.Add(ctx, 1,
+			metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelStage, "factory")))
 		slog.Error("schedule: failed to generate task batch", "resource", ts.Resource, "error", err)
 		return
 	}
@@ -278,7 +342,18 @@ func NewPublisher(repo states.TaskPersistentRepo, disp *dispatch.Dispatcher, reg
 // 发布；无状态任务直接发布。落表幂等键冲突返回已有行，重复 tick 不会重复
 // 发布；冲突命中的行若尚未发布，同样由 DispatchPending 带走。
 func (p *Publisher) Dispatch(ctx context.Context, batch []tasks.DispatchableTask) {
+	m := telemetry.I()
 	start := time.Now()
+	result := "ok"
+	defer func() {
+		res := metric.WithAttributes(attribute.String(telemetry.LabelTrigger, triggerCron))
+		m.PublishBatchSeconds.Record(ctx, time.Since(start).Seconds(), res)
+		m.PublishBatchRows.Record(ctx, float64(len(batch)), res)
+		m.PublishBatchesTotal.Add(ctx, 1,
+			metric.WithAttributes(
+				attribute.String(telemetry.LabelTrigger, triggerCron),
+				attribute.String(telemetry.LabelResult, result)))
+	}()
 	seen := make(map[string]bool)
 	var resources []string
 	var persisted, stateless, failed int
@@ -286,11 +361,19 @@ func (p *Publisher) Dispatch(ctx context.Context, batch []tasks.DispatchableTask
 		if dt.Task == nil {
 			if _, err := p.disp.Dispatch(ctx, dt.Sig); err != nil {
 				failed++
+				m.PublishTasksTotal.Add(ctx, 1, metric.WithAttributes(
+					resAttr(dt.Sig.Name),
+					attribute.String(telemetry.LabelKind, "stateless"),
+					attribute.String(telemetry.LabelResult, "error")))
 				slog.Error("schedule: failed to dispatch stateless task",
 					"resource", dt.Sig.Name, "uuid", dt.Sig.UUID, "error", err)
 				continue
 			}
 			stateless++
+			m.PublishTasksTotal.Add(ctx, 1, metric.WithAttributes(
+				resAttr(dt.Sig.Name),
+				attribute.String(telemetry.LabelKind, "stateless"),
+				attribute.String(telemetry.LabelResult, "ok")))
 			slog.Debug("schedule: stateless task dispatched", "resource", dt.Sig.Name, "uuid", dt.Sig.UUID)
 			continue
 		}
@@ -309,18 +392,36 @@ func (p *Publisher) Dispatch(ctx context.Context, batch []tasks.DispatchableTask
 			resources = append(resources, dt.Task.Resource)
 		}
 	}
+	if failed > 0 {
+		result = "error"
+	}
 	slog.Debug("schedule: publish batch processed",
 		"tasks", len(batch), "persisted", persisted, "stateless", stateless,
 		"failed", failed, "duration_ms", time.Since(start).Milliseconds())
-	p.DispatchPending(ctx, resources)
+	p.dispatchPending(ctx, resources, triggerCron)
 }
 
-// DispatchPending 认领并发布一批 pending 行（恢复通道）：resources 为空 =
-// 全部启用的资源（TaskSpec.Enabled；禁用任务的行不认领，冻结在 pending，
-// 重新启用后由本通道带走）。逐行组装 Signature 并发布，成功的行记账后
-// MarkDispatched，失败的行 Requeue 回 pending（下一轮恢复通道重试）。
+// DispatchPending 认领并发布一批 pending 行（PendingDispatcher 接口实现，
+// 恢复通道）：resources 为空 = 全部启用的资源。指标以 trigger=recovery 记。
 func (p *Publisher) DispatchPending(ctx context.Context, resources []string) {
+	p.dispatchPending(ctx, resources, triggerRecovery)
+}
+
+// dispatchPending 是发布通道的主体：逐行组装 Signature 并发布，成功的行记账
+// 后 MarkDispatched，失败的行 Requeue 回 pending（下一轮恢复通道重试）。
+// trigger 仅用于指标（cron = 定时到点的批次发布，recovery = 恢复通道重派）。
+func (p *Publisher) dispatchPending(ctx context.Context, resources []string, trigger string) {
+	m := telemetry.I()
 	start := time.Now()
+	result := "ok"
+	defer func() {
+		res := metric.WithAttributes(attribute.String(telemetry.LabelTrigger, trigger))
+		m.PublishBatchSeconds.Record(ctx, time.Since(start).Seconds(), res)
+		m.PublishBatchesTotal.Add(ctx, 1,
+			metric.WithAttributes(
+				attribute.String(telemetry.LabelTrigger, trigger),
+				attribute.String(telemetry.LabelResult, result)))
+	}()
 	if len(resources) == 0 {
 		for _, ts := range p.reg.Enabled() {
 			resources = append(resources, ts.Resource)
@@ -336,6 +437,8 @@ func (p *Publisher) DispatchPending(ctx context.Context, resources []string) {
 		Node:      p.node,
 	})
 	if err != nil {
+		result = "error"
+		m.PublishErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "claim")))
 		slog.Error("schedule: failed to claim pending tasks", "resources", resources, "error", err)
 		return
 	}
@@ -343,6 +446,7 @@ func (p *Publisher) DispatchPending(ctx context.Context, resources []string) {
 		slog.Debug("schedule: no pending tasks to dispatch", "resources", resources)
 		return
 	}
+	m.PublishRowsClaimedTotal.Add(ctx, float64(len(rows)))
 	slog.Info("schedule: pending tasks claimed", "count", len(rows), "resources", resources)
 
 	okIDs := make([]int64, 0, len(rows))
@@ -350,24 +454,30 @@ func (p *Publisher) DispatchPending(ctx context.Context, resources []string) {
 	for _, row := range rows {
 		sig, err := p.signature(row)
 		if err != nil {
-			slog.Error("schedule: failed to build task signature",
-				"task_id", row.Id, "resource", row.Resource, "error", err)
+			result = "error"
+			m.PublishErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "signature")))
+			m.PublishRowsRequeuedTotal.Add(ctx, 1, metric.WithAttributes(
+				resAttr(row.Resource), attribute.String(telemetry.LabelReason, "signature")))
 			p.requeue(ctx, row)
 			requeued++
 			continue
 		}
 		if _, err := p.disp.Dispatch(ctx, sig); err != nil {
-			slog.Error("schedule: failed to dispatch task",
-				"task_id", row.Id, "resource", row.Resource, "uuid", sig.UUID, "error", err)
+			result = "error"
+			m.PublishErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "dispatch")))
+			m.PublishRowsRequeuedTotal.Add(ctx, 1, metric.WithAttributes(
+				resAttr(row.Resource), attribute.String(telemetry.LabelReason, "dispatch")))
 			p.requeue(ctx, row)
 			requeued++
 			continue
 		}
 		if err := p.ledger.Record(ctx, sig.UUID, row.Id); err != nil {
 			// 加速索引，失败不阻断：对账兜底
+			m.PublishErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "ledger")))
 			slog.Warn("schedule: failed to record task in ledger",
 				"task_id", row.Id, "uuid", sig.UUID, "error", err)
 		}
+		m.PublishRowsDispatchedTotal.Add(ctx, 1, metric.WithAttributes(resAttr(row.Resource)))
 		slog.Debug("schedule: task dispatched",
 			"task_id", row.Id, "resource", row.Resource, "uuid", sig.UUID)
 		okIDs = append(okIDs, row.Id)
@@ -379,6 +489,8 @@ func (p *Publisher) DispatchPending(ctx context.Context, resources []string) {
 		return
 	}
 	if err := p.repo.MarkDispatched(ctx, okIDs); err != nil {
+		result = "error"
+		m.PublishErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "mark_dispatched")))
 		slog.Error("schedule: failed to confirm dispatched tasks", "count", len(okIDs), "error", err)
 	} else {
 		slog.Debug("schedule: dispatched tasks confirmed", "count", len(okIDs))
@@ -394,7 +506,10 @@ func (p *Publisher) requeue(ctx context.Context, row *states.TaskPersistent) {
 	if err := p.repo.Requeue(ctx, row.Id); err != nil {
 		slog.Error("schedule: failed to requeue task",
 			"task_id", row.Id, "resource", row.Resource, "error", err)
+		return
 	}
+	telemetry.I().TaskRowsRequeuedTotal.Add(ctx, 1, metric.WithAttributes(
+		resAttr(row.Resource), attribute.String(telemetry.LabelReason, "publish_failure")))
 }
 
 // signature 组装规则：UUID 按 states.SignatureUUID 协议派生（重派可追踪）；

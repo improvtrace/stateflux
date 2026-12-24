@@ -1,11 +1,11 @@
-// Package metrics 定义 stateflux 的指标契约：每个指标的稳定名称、类型、单位、
-// 标签集合、Help 文案、所属组件与落地优先级。
+// catalog.go 是指标契约：每个指标的稳定名称、类型、单位、标签集合、Help
+// 文案、所属组件与落地优先级。
 //
-// 本包只做定义，不采集也不导出指标。埋点实现（cron/listener、publisher、
+// 本文件只做定义，不采集也不导出指标。埋点实现（cron/listener、publisher、
 // dispatcher、reconciler、worker 与 repo）应引用这里的名称与标签常量，避免
 // 代码与文档漂移；完整的中文说明、采集点、PromQL 与告警建议见同目录
 // README.md 与各组件文档。
-package metrics
+package telemetry
 
 // Namespace 是 stateflux 全部指标共用的前缀。
 const Namespace = "stateflux"
@@ -47,7 +47,7 @@ const (
 	LabelStage     = "stage"     // 处理阶段：create / claim / factory / dispatch / ...
 	LabelOutcome   = "outcome"   // 终态/收敛结果：succeeded / failed / dead / requeued
 	LabelOperation = "operation" // 数据库或账本操作名
-	LabelMethod    = "method"    // dm RPC 方法名
+	LabelMethod    = "method"    // 集群节点发现 RPC 方法名
 	LabelState     = "state"     // 节点在线状态：online / offline
 	LabelEvent     = "event"     // 调度事件类型：cron
 	LabelKind      = "kind"      // 任务种类：durable / stateless
@@ -112,7 +112,7 @@ const (
 	PublishRowsRequeuedTotal   = Namespace + "_publish_rows_requeued_total"
 	PublishErrorsTotal         = Namespace + "_publish_errors_total"
 
-	// 发布器（Dispatcher / 节点表 / dm）。
+	// 发布器（Dispatcher / 节点表 / 集群节点发现）。
 	DispatchAttemptsTotal           = Namespace + "_dispatch_attempts_total"
 	DispatchSeconds                 = Namespace + "_dispatch_seconds"
 	DispatchErrorsTotal             = Namespace + "_dispatch_errors_total"
@@ -122,9 +122,9 @@ const (
 	DispatchNodeTableRefreshSeconds = Namespace + "_dispatch_node_table_refresh_seconds"
 	DispatchNodeTableNodes          = Namespace + "_dispatch_node_table_nodes"
 	DispatchNodeTableAgeSeconds     = Namespace + "_dispatch_node_table_age_seconds"
-	DMRequestsTotal                 = Namespace + "_dm_requests_total"
-	DMRequestSeconds                = Namespace + "_dm_request_seconds"
-	DMConnectErrorsTotal            = Namespace + "_dm_connect_errors_total"
+	ClusterRequestsTotal            = Namespace + "_cluster_requests_total"
+	ClusterRequestSeconds           = Namespace + "_cluster_request_seconds"
+	ClusterConnectErrorsTotal       = Namespace + "_cluster_connect_errors_total"
 
 	// 对账（Reconciler）。
 	ReconcileRoundsTotal         = Namespace + "_reconcile_rounds_total"
@@ -316,18 +316,18 @@ var catalog = []Metric{
 		Component: ComponentDispatch, Priority: P2,
 	},
 	{
-		Name: DMRequestsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelMethod, LabelResult},
-		Help:      "Requests sent to the dm service, by method and result.",
+		Name: ClusterRequestsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelMethod, LabelResult},
+		Help:      "Requests sent to the cluster discovery service, by method and result.",
 		Component: ComponentDispatch, Priority: P1,
 	},
 	{
-		Name: DMRequestSeconds, Kind: Histogram, Unit: UnitSeconds, Labels: []string{LabelMethod},
-		Help:      "Time spent per dm request.",
+		Name: ClusterRequestSeconds, Kind: Histogram, Unit: UnitSeconds, Labels: []string{LabelMethod},
+		Help:      "Time spent per cluster discovery request.",
 		Component: ComponentDispatch, Priority: P1,
 	},
 	{
-		Name: DMConnectErrorsTotal, Kind: Counter, Unit: UnitCount,
-		Help:      "Failed connections to the dm service.",
+		Name: ClusterConnectErrorsTotal, Kind: Counter, Unit: UnitCount,
+		Help:      "Failed connections to the cluster discovery service.",
 		Component: ComponentDispatch, Priority: P1,
 	},
 

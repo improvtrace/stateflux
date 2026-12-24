@@ -38,7 +38,7 @@ dsn = postgres://file:file@db:5432/file
 addrs = 10.0.0.1:6379,10.0.0.2:6379
 db = 5
 
-[dm]
+[cluster]
 address = /run/dm.sock
 service_key = file-key
 
@@ -47,10 +47,11 @@ reconcile_interval = 5s
 `
 
 var fileWant = Config{
-	Postgres: Postgres{DSN: "postgres://file:file@db:5432/file"},
-	Redis:    Redis{Addrs: []string{"10.0.0.1:6379", "10.0.0.2:6379"}, DB: 5},
-	DM:       DM{Address: "/run/dm.sock", ServiceKey: "file-key"},
-	Schedule: Schedule{ReconcileInterval: 5 * time.Second},
+	Postgres:  Postgres{DSN: "postgres://file:file@db:5432/file"},
+	Redis:     Redis{Addrs: []string{"10.0.0.1:6379", "10.0.0.2:6379"}, DB: 5},
+	Cluster:   Cluster{Address: "/run/dm.sock", ServiceKey: "file-key"},
+	Schedule:  Schedule{ReconcileInterval: 5 * time.Second},
+	Telemetry: Telemetry{MetricsListen: "127.0.0.1:9101"}, // 文件未写该段，取默认值
 }
 
 // TestExample 断言示例配置能被解析并通过校验，且各段取值符合书写。
@@ -63,10 +64,11 @@ func TestExample(t *testing.T) {
 		t.Fatalf("示例配置应通过校验: %v", err)
 	}
 	want := Config{
-		Postgres: Postgres{DSN: "postgres://postgres:postgres@127.0.0.1:5432/stateflux?sslmode=disable"},
-		Redis:    Redis{Addrs: []string{"127.0.0.1:6379"}},
-		DM:       DM{Address: "/tmp/pam/dm.sock", ServiceKey: "change-me"},
-		Schedule: Schedule{ReconcileInterval: 30 * time.Second},
+		Postgres:  Postgres{DSN: "postgres://postgres:postgres@127.0.0.1:5432/stateflux?sslmode=disable"},
+		Redis:     Redis{Addrs: []string{"127.0.0.1:6379"}},
+		Cluster:   Cluster{Address: "/tmp/pam/dm.sock", ServiceKey: "change-me"},
+		Schedule:  Schedule{ReconcileInterval: 30 * time.Second},
+		Telemetry: Telemetry{MetricsListen: "127.0.0.1:9101"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("示例配置解码不符:\n got: %+v\nwant: %+v", cfg, want)
@@ -83,7 +85,7 @@ func TestLoadPrecedence(t *testing.T) {
 			t.Fatalf("Load: %v", err)
 		}
 		// 必填项没有默认值；其余取默认值
-		if cfg.Postgres.DSN != "" || cfg.DM.Address != "" || cfg.DM.ServiceKey != "" {
+		if cfg.Postgres.DSN != "" || cfg.Cluster.Address != "" || cfg.Cluster.ServiceKey != "" {
 			t.Fatalf("必填项不应有默认值: %+v", cfg)
 		}
 		if !reflect.DeepEqual(cfg.Redis, Redis{Addrs: []string{"127.0.0.1:6379"}}) || cfg.Schedule.ReconcileInterval != 30*time.Second {
@@ -156,7 +158,7 @@ func TestPostgresFlagsOnly(t *testing.T) {
 func TestLoadUnknownKey(t *testing.T) {
 	cases := map[string]string{
 		"shcedule.node_id": "[postgres]\ndsn = x\n[shcedule]\nnode_id = oops\n", // 段名拼错
-		"schedule.node_id": "[postgres]\ndsn = x\n[schedule]\nnode_id = old\n",  // 已移除：节点 ID 改由 dm 提供
+		"schedule.node_id": "[postgres]\ndsn = x\n[schedule]\nnode_id = old\n",  // 已移除：节点 ID 改由 cluster 发现提供
 		"node_id":          "[postgres]\ndsn = x\nnode_id = no-section\n",       // 不在任何段内
 		"redis.password":   "[redis]\npassword = not-supported\n",               // 不支持的键
 	}
@@ -164,6 +166,21 @@ func TestLoadUnknownKey(t *testing.T) {
 		_, err := Load(writeFile(t, content), nil)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("应报未知配置项 %q:\n配置:\n%s\nerr: %v", want, content, err)
+		}
+	}
+}
+
+// TestLoadRenamedDMSection 断言旧 [dm] 段被拒绝且报错给出 dm.* → cluster.*
+// 的定向提示，而不是泛泛的 unknown keys。
+func TestLoadRenamedDMSection(t *testing.T) {
+	content := "[postgres]\ndsn = x\n[dm]\naddress = /run/dm.sock\nservice_key = k\n"
+	_, err := Load(writeFile(t, content), nil)
+	if err == nil {
+		t.Fatal("旧 [dm] 段应被拒绝")
+	}
+	for _, want := range []string{"renamed", "dm.address → cluster.address", "dm.service_key → cluster.service_key"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("报错应包含 %q: %v", want, err)
 		}
 	}
 }
@@ -191,7 +208,7 @@ func TestValidate(t *testing.T) {
 	if err == nil {
 		t.Fatal("空配置应校验失败")
 	}
-	for _, want := range []string{"postgres.dsn", "redis.addrs", "dm.address", "schedule.reconcile_interval"} {
+	for _, want := range []string{"postgres.dsn", "redis.addrs", "cluster.address", "schedule.reconcile_interval"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("校验信息应包含 %q: %v", want, err)
 		}

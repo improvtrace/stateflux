@@ -5,7 +5,11 @@ import (
 	"log/slog"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/improvtrace/stateflux/queue"
+	"github.com/improvtrace/stateflux/telemetry"
 )
 
 const (
@@ -73,16 +77,29 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 
 // reconcile 执行一轮对账。trigger 仅用于日志与观测（on_demand/periodic）。
 func (r *Reconciler) reconcile(ctx context.Context, trigger string) {
+	m := telemetry.I()
 	start := time.Now()
+	result := "ok"
+	res := metric.WithAttributes(attribute.String(telemetry.LabelTrigger, trigger))
+	defer func() {
+		m.ReconcileRoundSeconds.Record(ctx, time.Since(start).Seconds(), res)
+		m.ReconcileRoundsTotal.Add(ctx, 1,
+			metric.WithAttributes(
+				attribute.String(telemetry.LabelTrigger, trigger),
+				attribute.String(telemetry.LabelResult, result)))
+	}()
 	slog.Debug("states: reconciliation round started", "trigger", trigger)
 
 	// 只取空闲超过 grace 的行，再逐行按各自 timeout 判定，避免小预算任务被
 	// 反复扫出。
 	rows, err := r.repo.Inflight(ctx, time.Now().Add(-r.grace), reconcileBatch)
 	if err != nil {
+		result = "error"
+		m.ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "inflight")))
 		slog.Error("states: failed to query inflight tasks", "trigger", trigger, "error", err)
 		return
 	}
+	m.ReconcileInflightRows.Record(ctx, int64(len(rows)))
 	timedOut := 0
 	for _, row := range rows {
 		if ctx.Err() != nil {
@@ -92,6 +109,7 @@ func (r *Reconciler) reconcile(ctx context.Context, trigger string) {
 			continue
 		}
 		timedOut++
+		m.ReconcileRowsTimedOutTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelResource, row.Resource)))
 		slog.Info("states: inflight task timed out",
 			"task_id", row.Id, "resource", row.Resource, "phase", row.Phase,
 			"timeout_ms", row.TimeoutMs, "updated_at", row.UpdatedAt)
@@ -125,14 +143,18 @@ func (r *Reconciler) timedOut(row *TaskPersistent) bool {
 // 无次数上限——执行内重试由 queue 框架承担（Retries），重派仅在 Redis 状态
 // 丢失（崩溃）后发生，重复执行由消费端幂等兜底。
 func (r *Reconciler) settle(ctx context.Context, row *TaskPersistent) {
+	m := telemetry.I()
 	sigUUID := rowSigUUID(row)
+	start := time.Now()
 	state, err := r.backend.GetState(ctx, sigUUID)
+	m.ReconcileBackendStateSeconds.Record(ctx, time.Since(start).Seconds())
 	switch {
 	case err == nil && state.IsSuccess():
 		r.finish(ctx, row, TaskOutcomeSucceeded, "")
 	case err == nil && state.IsFailure():
 		r.finish(ctx, row, TaskOutcomeFailed, state.Error)
 	case err != nil:
+		m.ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "backend_state")))
 		slog.Warn("states: failed to query task state, requeueing",
 			"task_id", row.Id, "uuid", sigUUID, "error", err)
 		r.requeue(ctx, row, "backend_state_error")
@@ -148,21 +170,35 @@ func (r *Reconciler) settle(ctx context.Context, row *TaskPersistent) {
 // requeue 把行退回 pending，失败只记日志：下一轮对账会再次扫到该行。
 func (r *Reconciler) requeue(ctx context.Context, row *TaskPersistent, reason string) {
 	if err := r.repo.Requeue(ctx, row.Id); err != nil {
+		telemetry.I().ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "requeue")))
 		slog.Error("states: failed to requeue task",
 			"task_id", row.Id, "reason", reason, "error", err)
+		return
 	}
+	telemetry.I().TaskRowsRequeuedTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(telemetry.LabelResource, row.Resource),
+		attribute.String(telemetry.LabelReason, reason)))
 }
 
 // finish 落终态并清理账本。
 func (r *Reconciler) finish(ctx context.Context, row *TaskPersistent, outcome TaskOutcome, errSummary string) {
+	m := telemetry.I()
 	if err := r.repo.MarkTerminal(ctx, row.Id, outcome, errSummary); err != nil {
+		m.ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "mark_terminal")))
 		slog.Error("states: failed to mark task terminal",
 			"task_id", row.Id, "resource", row.Resource, "outcome", outcome, "error", err)
 		return
 	}
+	m.ReconcileSettledTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(telemetry.LabelResource, row.Resource),
+		attribute.String(telemetry.LabelOutcome, outcome.String())))
+	m.TaskRowsTerminalTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(telemetry.LabelResource, row.Resource),
+		attribute.String(telemetry.LabelOutcome, outcome.String())))
 	slog.Info("states: task settled",
 		"task_id", row.Id, "resource", row.Resource, "outcome", outcome)
 	if err := r.ledger.Delete(ctx, rowSigUUID(row)); err != nil {
+		m.ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "ledger")))
 		slog.Warn("states: failed to delete ledger entry",
 			"task_id", row.Id, "uuid", rowSigUUID(row), "error", err)
 	}

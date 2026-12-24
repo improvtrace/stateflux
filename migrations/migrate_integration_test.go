@@ -1,6 +1,6 @@
 //go:build integration
 
-// 集成测试：需要可建库的 PostgreSQL，缺省连 examples/maintain.sh 部署的实例，
+// 集成测试：需要可建库的 PostgreSQL，缺省连 scripts/maintain.sh 部署的实例，
 // 可用环境变量 STATEFLUX_TEST_PG_DSN 指向其他实例的维护库（DSN 里的角色须有
 // CREATEDB 权限）；不可达时 Skip。每个用例各自新建一次性库，用完即删。运行：
 //
@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// defaultTestPG 是 examples/maintain.sh 部署的 PostgreSQL 的维护库 DSN。
+// defaultTestPG 是 scripts/maintain.sh 部署的 PostgreSQL 的维护库 DSN。
 const defaultTestPG = "postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
 
 // TestMigrateCreatesMissingDatabase 目标库不存在：Migrate 建库并应用全部迁移，
@@ -105,7 +105,7 @@ func testAdmin(t *testing.T) *sql.DB {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := admin.PingContext(ctx); err != nil {
-		t.Skipf("PostgreSQL 不可达，请先执行 examples/maintain.sh install: %v", err)
+		t.Skipf("PostgreSQL 不可达，请先执行 scripts/maintain.sh install: %v", err)
 	}
 	return admin
 }

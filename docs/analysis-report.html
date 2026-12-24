@@ -1,0 +1,1619 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stateflux 项目审阅报告 · 设计与实现 · 图文分析</title>
+<style>
+:root{
+  --bg:#f5f6f8; --card:#fff; --ink:#1c2128; --muted:#5c6672; --line:#e4e7ec; --soft:#f0f2f5;
+  --brand:#2f6fed; --brand-soft:#eaf0fe;
+  --p0:#9f1239; --p1:#d92d20; --p2:#d97706; --p3:#0369a1; --ok:#15803d;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 -apple-system,"Segoe UI","Noto Sans CJK SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+a{color:var(--brand)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 24px}
+.hero{background:linear-gradient(135deg,#15244a 0%,#1f3b7a 62%,#2f6fed 100%);color:#fff;padding:44px 0 38px}
+.hero .eyebrow{font-size:13px;letter-spacing:2px;opacity:.8;text-transform:uppercase}
+.hero h1{margin:6px 0 8px;font-size:34px;letter-spacing:.5px}
+.hero .sub{opacity:.92;font-size:16px;margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.26);border-radius:999px;padding:3px 12px;font-size:13px}
+.layout{display:grid;grid-template-columns:214px minmax(0,1fr);gap:32px;padding:28px 0 64px}
+nav.toc{position:sticky;top:16px;align-self:start;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+nav.toc .t{font-weight:600;margin-bottom:6px}
+nav.toc a{display:block;color:var(--muted);text-decoration:none;padding:2px 0}
+nav.toc a:hover{color:var(--brand)}
+main{min-width:0}
+h2{font-size:24px;margin:10px 0 16px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+h2 .no{color:var(--brand);margin-right:6px}
+h3{font-size:18px;margin:30px 0 10px}
+h4{font-size:15px;margin:18px 0 8px}
+p{margin:8px 0}
+ul,ol{padding-left:22px;margin:6px 0}
+li{margin:3px 0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px;margin:18px 0}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kpi .n{font-size:26px;font-weight:700;line-height:1.2}
+.kpi .l{font-size:13px;color:var(--muted);margin-top:2px}
+.badge{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:0 8px;color:#fff;vertical-align:middle;line-height:20px;white-space:nowrap}
+.b-p0{background:var(--p0)} .b-p1{background:var(--p1)} .b-p2{background:var(--p2)} .b-p3{background:var(--p3)} .b-ok{background:var(--ok)} .b-exp{background:#4b5563}
+.issue{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:14px 0;border-left:5px solid var(--line)}
+.issue.p0{border-left-color:var(--p0)} .issue.p1{border-left-color:var(--p1)} .issue.p2{border-left-color:var(--p2)} .issue.p3{border-left-color:var(--p3)}
+.issue h4{margin:0 0 8px;font-size:16px}
+.issue dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:4px 12px;margin:8px 0 0;font-size:14px}
+.issue dt{color:var(--muted);font-weight:600}
+.issue dd{margin:0}
+code{font-family:var(--mono);font-size:12.5px;background:var(--soft);padding:1px 5px;border-radius:4px;word-break:break-word}
+pre{background:#1f2430;color:#e6e9ef;padding:14px 16px;border-radius:10px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55}
+pre code{background:none;padding:0;color:inherit}
+.tbl{width:100%;border-collapse:collapse;font-size:13.5px;margin:12px 0;background:var(--card)}
+.tbl th,.tbl td{border:1px solid var(--line);padding:7px 10px;vertical-align:top;text-align:left}
+.tbl th{background:var(--soft);font-weight:600;white-space:nowrap}
+.tbl td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tbl tr{break-inside:avoid}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:860px){.grid2,.grid3{grid-template-columns:1fr}}
+.callout{border-radius:10px;padding:12px 16px;margin:14px 0;font-size:14px;border:1px solid}
+.callout.warn{background:#fff8e6;border-color:#f0d28a}
+.callout.crit{background:#fff1f0;border-color:#f0b4b0}
+.callout.ok{background:#effaf2;border-color:#a9dcb8}
+.callout.info{background:var(--brand-soft);border-color:#b9cdfb}
+.roadmap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:1000px){.roadmap{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.phase{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.phase h4{margin:0 0 4px;font-size:15px}
+.phase .when{font-size:12px;color:var(--muted)}
+.phase ol{padding-left:18px;margin:8px 0 0;font-size:13.5px}
+.hbar{display:flex;align-items:center;gap:10px;font-size:13px;margin:5px 0}
+.hbar .lab{width:96px;text-align:right;color:var(--muted);flex:none}
+.hbar .track{flex:1;background:var(--soft);border-radius:6px;height:16px;overflow:hidden}
+.hbar .fill{height:100%}
+.hbar .val{width:120px;flex:none;color:var(--muted)}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:20px 0}
+.fig svg{width:100%;height:auto;display:block}
+.fig figcaption{font-size:13px;color:var(--muted);margin-top:10px;line-height:1.6}
+.fig figcaption b{color:var(--ink)}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 16px;margin:12px 0}
+summary{cursor:pointer;font-weight:600}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+/* SVG 通用样式 */
+svg text{font-family:inherit}
+.t{font-size:14px;fill:var(--ink)}
+.tt{font-size:15px;font-weight:600;fill:var(--ink)}
+.ts{font-size:12.5px;fill:var(--muted)}
+.tr{font-size:12.5px;fill:#b8103c;font-weight:600}
+.tg{font-size:11.5px;fill:#14633a;font-weight:600}
+.lab{paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+.box{fill:#fff;stroke:#c5ccd6;stroke-width:1.2}
+.box-b{fill:#eef3fe;stroke:#8fb0f5}
+.box-r{fill:#fdecec;stroke:#e58b8b}
+.box-g{fill:#e9f7ee;stroke:#8ccba0}
+.box-y{fill:#fff6e0;stroke:#e6c069}
+.box-k{fill:#f6f7f9;stroke:#b9c0ca;stroke-dasharray:5 4}
+.box-n{fill:none;stroke:#c5ccd6;stroke-dasharray:5 4}
+.ln{stroke:#5b6675;stroke-width:1.3;fill:none;marker-end:url(#ah)}
+.ln-b{stroke:#2f6fed;stroke-width:1.6;fill:none;marker-end:url(#ahb)}
+.ln-d{stroke:#5b6675;stroke-width:1.2;fill:none;stroke-dasharray:5 4;marker-end:url(#ah)}
+.ln-r{stroke:#c01048;stroke-width:1.7;fill:none;marker-end:url(#ahr)}
+.life{stroke:#aab2bd;stroke-width:1;stroke-dasharray:4 4}
+.sep{stroke:#dfe3e8;stroke-width:1}
+.pill-r{fill:#9f1239}
+.pill-y{fill:#b45309}
+.tw{font-size:11px;fill:#fff;font-weight:600}
+.begend{stroke:#c5ccd6;stroke-width:1}
+.bar-u{fill:#2f6fed}
+.bar-i{fill:#a9c4fb}
+.bar-e{fill:#e6e9ee}
+.pl{stroke:#5b6675;stroke-width:1.3;fill:none}
+.band{fill:#fff1f0}
+.band-g{fill:#eef1f5}
+.bar-red{fill:#d92d20}
+.bar-grn{fill:#2e9e5b}
+.bar-amb{fill:#e0a030}
+.grid{stroke:#d5dae0;stroke-width:1}
+.axis{stroke:#8a94a0;stroke-width:1}
+@media (max-width:1000px){.layout{grid-template-columns:1fr}nav.toc{display:none}}
+@media print{nav.toc{display:none}.layout{grid-template-columns:1fr}.hero{background:#1f3b7a;-webkit-print-color-adjust:exact;print-color-adjust:exact}.issue,.fig{break-inside:avoid}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6675"/></marker>
+<marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c01048"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2f6fed"/></marker>
+<marker id="ahw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#fff"/></marker>
+</defs></svg>
+
+<header class="hero"><div class="wrap">
+  <div class="eyebrow">Design &amp; Implementation Review</div>
+  <h1>stateflux 项目审阅报告</h1>
+  <p class="sub">基于定时触发的任务调度框架：PostgreSQL 为唯一事实源 · Redis 分节点队列 · dm 节点表路由</p>
+  <div class="chips">
+    <span class="chip">审阅对象 <code style="background:rgba(255,255,255,.18);color:#fff">improvtrace/stateflux@923ed41</code>（main）</span>
+    <span class="chip">最后提交 2026-11-28</span>
+    <span class="chip">Go 1.27 · 82 个入库文件 · 14,892 行</span>
+    <span class="chip">报告日期 2026-12-18</span>
+  </div>
+</div></header>
+
+<div class="wrap"><div class="callout">
+<b>更新（2026-12-18）：</b>本报告基于评审时的代码快照。此后仓库已完成一轮重构：场景测试自 <code>examples/</code> 迁至 <code>tasks/example/</code>（integration 标签，含评审实验 X4/X7/X10 的固化用例）；dm 客户端抽象为 <code>dispatch.ExtClusterDiscoverer</code>（实现移至 <code>cluster/</code> 包），配置段 <code>[dm]</code> 更名为 <code>[cluster]</code>；<code>queue/</code>、<code>states/</code> 补齐基于 miniredis / SQLite 的单元测试。本文中引用的 examples 路径与 dm 配置名以重构后为准；I-01（<code>states/ent</code> 未入库）尚未处理。
+</div></div>
+
+<div class="wrap layout">
+<nav class="toc">
+  <div class="t">目录</div>
+  <a href="#s1">1 · 审阅结论</a>
+  <a href="#s2">2 · 项目概况</a>
+  <a href="#s3">3 · 架构与数据流</a>
+  <a href="#s4">4 · 问题清单（24 项）</a>
+  <a href="#s5">5 · 复现实验</a>
+  <a href="#s6">6 · 测试与可观测性</a>
+  <a href="#s7">7 · 文档一致性</a>
+  <a href="#s8">8 · 改进路线图</a>
+  <a href="#s9">9 · 附录</a>
+</nav>
+<main>
+
+<h2 id="s1"><span class="no">1</span>审阅结论</h2>
+
+<div class="callout crit">
+<b>一句话结论：</b>架构分层与代码风格是好的，迁移、配置等基础设施扎实；但主干<b>当前无法从干净检出构建</b>（<code>states/ent</code> 未入库），调度核心另有 <b>6 个已实证的严重缺陷</b>，其中 3 个会在生产负载下自我放大——对账重派导致重复执行、不可路由行饿死全部任务、消费出错后扣留消息。建议先补交付护栏，再按第 8 节的顺序修可靠性语义。
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="n">24</div><div class="l">问题总数：P0 ×1 · P1 ×6 · P2 ×9 · P3 ×8</div></div>
+  <div class="kpi"><div class="n">12</div><div class="l">复现实验，全部得到明确结论（§5）</div></div>
+  <div class="kpi"><div class="n">6 → 12</div><div class="l">6 行在途任务被对账重派后执行了 12 次（X2）</div></div>
+  <div class="kpi"><div class="n">0 / 20</div><div class="l">100 行毒行之后的 20 行正常任务，8 秒内 0 行执行（X1）</div></div>
+  <div class="kpi"><div class="n">9 / 20</div><div class="l">一条毒消息后，20 条合法消息只处理了 9 条，11 条丢失（X6）</div></div>
+  <div class="kpi"><div class="n">0</div><div class="l">已落地的指标埋点（契约定义了 63 项）</div></div>
+</div>
+
+<h3>1.1 评分</h3>
+<div class="grid2">
+<figure class="fig" id="fig-1-1" style="margin:0">
+<svg viewBox="0 0 620 530" role="img" aria-label="stateflux 八维评分雷达图">
+  <polygon class="grid" points="300,60 441.4,118.6 500,260 441.4,401.4 300,460 158.6,401.4 100,260 158.6,118.6" fill="none"/>
+  <polygon class="grid" points="300,100 413.1,146.9 460,260 413.1,373.1 300,420 186.9,373.1 140,260 186.9,146.9" fill="none"/>
+  <polygon class="grid" points="300,140 384.9,175.1 420,260 384.9,344.9 300,380 215.1,344.9 180,260 215.1,175.1" fill="none"/>
+  <polygon class="grid" points="300,180 356.6,203.4 380,260 356.6,316.6 300,340 243.4,316.6 220,260 243.4,203.4" fill="none"/>
+  <polygon class="grid" points="300,220 328.3,231.7 340,260 328.3,288.3 300,300 271.7,288.3 260,260 271.7,231.7" fill="none"/>
+  <g class="life" style="stroke-dasharray:none;stroke:#dfe3e8">
+    <line x1="300" y1="260" x2="300" y2="60"/><line x1="300" y1="260" x2="441.4" y2="118.6"/>
+    <line x1="300" y1="260" x2="500" y2="260"/><line x1="300" y1="260" x2="441.4" y2="401.4"/>
+    <line x1="300" y1="260" x2="300" y2="460"/><line x1="300" y1="260" x2="158.6" y2="401.4"/>
+    <line x1="300" y1="260" x2="100" y2="260"/><line x1="300" y1="260" x2="158.6" y2="118.6"/>
+  </g>
+  <polygon points="300,100 413.1,146.9 360,260 356.6,316.6 300,360 257.6,302.4 220,260 201,161" fill="rgba(47,111,237,.22)" stroke="#2f6fed" stroke-width="2"/>
+  <g fill="#2f6fed">
+    <circle cx="300" cy="100" r="4"/><circle cx="413.1" cy="146.9" r="4"/><circle cx="360" cy="260" r="4"/><circle cx="356.6" cy="316.6" r="4"/>
+    <circle cx="300" cy="360" r="4"/><circle cx="257.6" cy="302.4" r="4"/><circle cx="220" cy="260" r="4"/><circle cx="201" cy="161" r="4"/>
+  </g>
+  <text x="300" y="44" text-anchor="middle" class="tt">架构与分层</text>
+  <text x="472" y="110" text-anchor="start" class="tt">代码可读性</text>
+  <text x="540" y="264" text-anchor="start" class="tt">可靠性语义</text>
+  <text x="472" y="432" text-anchor="start" class="tt">路由与扩展</text>
+  <text x="300" y="506" text-anchor="middle" class="tt">测试与 CI</text>
+  <text x="128" y="432" text-anchor="end" class="tt">可观测性</text>
+  <text x="60" y="264" text-anchor="end" class="tt">运维与交付</text>
+  <text x="128" y="110" text-anchor="end" class="tt">文档一致性</text>
+  <text x="316" y="100" class="t" style="font-weight:600">4.0</text>
+  <text x="423" y="146.9" class="t" style="font-weight:600">4.0</text>
+  <text x="370" y="264" class="t" style="font-weight:600">1.5</text>
+  <text x="366" y="326" class="t" style="font-weight:600">2.0</text>
+  <text x="312" y="372" class="t" style="font-weight:600">2.5</text>
+  <text x="222" y="312" class="t" style="font-weight:600">1.5</text>
+  <text x="168" y="264" class="t" style="font-weight:600">2.0</text>
+  <text x="146" y="161" class="t" style="font-weight:600">3.5</text>
+</svg>
+<figcaption><b>图 1-1 八维评分</b>（审阅者主观评分，0–5 分，依据见右表）。低分集中在可靠性与可观测性，而非架构或代码本身。</figcaption>
+</figure>
+<div>
+<table class="tbl">
+<thead><tr><th style="width:96px">维度</th><th class="num" style="width:48px">评分</th><th>依据</th></tr></thead>
+<tbody>
+<tr><td>架构与分层</td><td class="num">4.0</td><td>包边界清楚：dispatch 不感知表行，states 收拢全部数据库访问，tasks 自包含。核心不变量明确，wire 装配可读。</td></tr>
+<tr><td>代码可读性</td><td class="num">4.0</td><td>注释解释“为什么”而不是复述“做什么”，函数短小，命名一致。queue fork 已统一到 slog 与 context。</td></tr>
+<tr><td>可靠性语义</td><td class="num">1.5</td><td>两阶段发布的骨架合理，但对账重派、消费出错、停机三处的实际行为都违背了文档承诺（I-02 / I-04 / I-05）。</td></tr>
+<tr><td>路由与扩展</td><td class="num">2.0</td><td>约束过滤、三级偏好、哈希都有实现且有单测，但 <code>claimed_node</code> 让后两级失效，vpc / label 约束不可用（I-06 / I-07）。</td></tr>
+<tr><td>测试与 CI</td><td class="num">2.5</td><td>集成场景 harness 设计得好，覆盖 5 条顺利路径；核心并发包零单测，无 CI，负向与多节点场景全缺。</td></tr>
+<tr><td>可观测性</td><td class="num">1.5</td><td>指标契约文档质量高，但零埋点、无 <code>/metrics</code>、链路追踪为 no-op。</td></tr>
+<tr><td>运维与交付</td><td class="num">2.0</td><td>datamigrate、mock-dm、Makefile 扎实；但 ent 未入库、无 CI、事实源表没有清理策略。</td></tr>
+<tr><td>文档一致性</td><td class="num">3.5</td><td>DESIGN.md 的决策记录是亮点；有 10 处与实现不一致，其中 4 处是语义层面的（§7）。</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<h3>1.2 问题分布</h3>
+<div class="grid2">
+<div class="fig" style="margin:0">
+<div class="hbar"><span class="lab">P0 阻断</span><div class="track"><div class="fill" style="width:11%;background:var(--p0)"></div></div><span class="val">1 · 主干不可构建</span></div>
+<div class="hbar"><span class="lab">P1 严重</span><div class="track"><div class="fill" style="width:67%;background:var(--p1)"></div></div><span class="val">6 · 正确性 / 数据丢失</span></div>
+<div class="hbar"><span class="lab">P2 中等</span><div class="track"><div class="fill" style="width:100%;background:var(--p2)"></div></div><span class="val">9 · 语义缺口 / 工程风险</span></div>
+<div class="hbar"><span class="lab">P3 低</span><div class="track"><div class="fill" style="width:89%;background:var(--p3)"></div></div><span class="val">8 · 改进项</span></div>
+<div style="font-size:12px;color:var(--muted);margin-top:10px">按类别：可靠性 10 · 清理 3 · 路由 2 · 交付 2 · 设计 2 · 文档 2 · 可观测性 1 · 测试 1 · 容量 1</div>
+</div>
+<div class="callout info" style="margin:0">
+<b>怎么读这份报告：</b>每条问题都标注了证据类型——<span class="badge b-exp">实验</span> 表示已在真实的 PostgreSQL / Redis 上复现（§5 有实验输出），未标注的来自代码走查并在文中给出 <code>文件:行号</code>。审阅是针对提交 <code>923ed41</code> 的时点结论，范围与局限见 §9.2。
+</div>
+</div>
+
+<h3>1.3 最需要先处理的 7 项</h3>
+<table class="tbl">
+<thead><tr><th style="width:44px">级别</th><th style="width:56px">编号</th><th>问题</th><th style="width:70px">证据</th></tr></thead>
+<tbody>
+<tr><td><span class="badge b-p0">P0</span></td><td>I-01</td><td><code>states/ent/</code> 整目录被 <code>.gitignore</code> 忽略，干净检出无法构建</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-02</td><td>对账把排队中、执行中、重试中以及“查询出错”一律当作状态丢失回炉重派</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-03</td><td>不可路由的行没有出口，并饿死其后所有资源的任务</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-04</td><td>queue 消费出错后遗留孤儿接收协程，扣留消息并在停机时丢弃</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-05</td><td>“优雅停机”不等待在途任务，handler 被拦腰截断</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-06</td><td><code>claimed_node</code> 恒为发布节点，用户指定节点与哈希分片失效</td><td><span class="badge b-exp">实验</span></td></tr>
+<tr><td><span class="badge b-p1">P1</span></td><td>I-07</td><td>节点表从不携带 Vpcs / Labels，带 vpc / label 约束的任务永远路由不到</td><td><span class="badge b-exp">实验</span></td></tr>
+</tbody>
+</table>
+
+<h2 id="s2"><span class="no">2</span>项目概况</h2>
+
+<p><b>stateflux</b> 是一个 Go 语言的定时任务调度框架，由内部项目 pam 的 <code>schedule-stable</code> 搬运而来（根包名沿用 <code>schedule</code>）。它既可以作为库被 <code>schedule.Run</code> 调用，也可以经 <code>cmd/stateflux</code> 作为独立进程运行。整体流水线是：</p>
+
+<p style="text-align:center;font-size:14px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px">cron 到点 → factory 生成批次 → <b>落表（pending）</b> → 认领 → 按集群节点表路由 → Redis 队列 → worker 执行 → 成功内联回写 → 对账周期收敛在途行</p>
+
+<p>三个外部依赖各司其职：<b>PostgreSQL</b> 的 <code>task_persistents</code> 是唯一事实源；<b>Redis</b> 承载队列、执行状态、延迟集合、cron 锁与账本（文档明确其内容可全丢）；<b>dm 服务</b>（gRPC over unix socket）提供集群节点表与本节点 ID。</p>
+
+<h3>2.1 规模</h3>
+<table class="tbl">
+<thead><tr><th>区域</th><th class="num">手写生产代码</th><th class="num">测试代码</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>根包 schedule（entry / scheduler / wire）</td><td class="num">792</td><td class="num">109</td><td>生命周期编排、Listener、CronScheduler、Publisher</td></tr>
+<tr><td>queue</td><td class="num">3,615</td><td class="num">0</td><td>machinery 裁剪 fork，Redis only；仓库里最大的手写包</td></tr>
+<tr><td>states</td><td class="num">707</td><td class="num">0</td><td>repo、Reconciler、Ledger、client；另有约 6,900 行 ent 生成码留在本地磁盘、<b>未入库</b></td></tr>
+<tr><td>dispatch</td><td class="num">563</td><td class="num">496</td><td>发布器、节点表缓存、dm 客户端、转发协议</td></tr>
+<tr><td>migrations（含 format）</td><td class="num">876</td><td class="num">397</td><td>Atlas 版本化迁移、自动建库、迁移 SQL 格式化</td></tr>
+<tr><td>tasks（含 persistents / sayhello）</td><td class="num">654</td><td class="num">319</td><td>TaskSpec / Registry / Factory，一目录一任务</td></tr>
+<tr><td>cmd（三个入口）</td><td class="num">505</td><td class="num">325</td><td>stateflux、datamigrate、mock-dm</td></tr>
+<tr><td>config</td><td class="num">196</td><td class="num">212</td><td>ini + flag，单一登记表派生全部配置项</td></tr>
+<tr><td>metrics</td><td class="num">523</td><td class="num">147</td><td>指标契约（只定义，不采集）</td></tr>
+<tr><td>api/dm</td><td class="num">412</td><td class="num">0</td><td>protobuf 生成码</td></tr>
+<tr><td>examples</td><td class="num">1,112</td><td class="num">40</td><td>场景 harness 与 5 个场景，本身就是测试代码</td></tr>
+</tbody>
+</table>
+<p class="small muted">行数为 <code>wc -l</code>。手写生产代码约 8.4k 行，测试代码约 2.0k 行；直接依赖 17 个（ent / Atlas、go-redis v9、wire、cobra / viper、robfig/cron、grpc、redsync 等）；main 分支 31 个提交。</p>
+
+<h3>2.2 模块地图</h3>
+<figure class="fig" id="fig-2-1">
+<svg viewBox="0 0 1140 610" role="img" aria-label="stateflux 模块地图">
+  <text x="24" y="67" class="tt">入口</text>
+  <text x="24" y="173" class="tt">编排</text>
+  <text x="24" y="319" class="tt">组件</text>
+  <text x="24" y="451" class="tt">存储 / 外部</text>
+  <text x="24" y="555" class="tt">工具与验证</text>
+  <g class="sep"><line x1="16" y1="104" x2="1124" y2="104"/><line x1="16" y1="228" x2="1124" y2="228"/><line x1="16" y1="386" x2="1124" y2="386"/><line x1="16" y1="498" x2="1124" y2="498"/></g>
+
+  <rect x="180" y="36" width="300" height="52" rx="10" class="box-b"/>
+  <text x="330" y="58" text-anchor="middle" class="tt">cmd/stateflux</text>
+  <text x="330" y="77" text-anchor="middle" class="ts">cobra 入口 · 配置 · states.Open · schedule.Run</text>
+  <rect x="520" y="36" width="300" height="52" rx="10" class="box-k"/>
+  <text x="670" y="58" text-anchor="middle" class="tt">examples（build tag: integration）</text>
+  <text x="670" y="77" text-anchor="middle" class="ts">5 个生命周期场景 · 进程内 dm 桩</text>
+  <line x1="330" y1="88" x2="330" y2="134" class="ln"/>
+  <line x1="670" y1="88" x2="670" y2="134" class="ln-d"/>
+
+  <rect x="180" y="136" width="300" height="64" rx="10" class="box-b"/>
+  <text x="330" y="160" text-anchor="middle" class="tt">根包 schedule · entry.go</text>
+  <text x="330" y="180" text-anchor="middle" class="ts">Run 生命周期编排 + wire 装配</text>
+  <rect x="520" y="136" width="300" height="64" rx="10" class="box-b"/>
+  <text x="670" y="160" text-anchor="middle" class="tt">根包 schedule · scheduler.go</text>
+  <text x="670" y="180" text-anchor="middle" class="ts">Listener · CronScheduler · Publisher</text>
+  <line x1="480" y1="168" x2="518" y2="168" class="ln"/>
+  <path d="M330,200 V246 M670,200 V246 M270,246 H890" class="pl"/>
+
+  <rect x="170" y="276" width="200" height="76" rx="10" class="box"/>
+  <text x="270" y="298" text-anchor="middle" class="tt">dispatch</text>
+  <text x="270" y="318" text-anchor="middle" class="ts">节点表匹配 · 生成路由键</text>
+  <text x="270" y="337" text-anchor="middle" class="ts">dm gRPC 客户端 · 转发协议</text>
+  <rect x="395" y="276" width="190" height="76" rx="10" class="box"/>
+  <text x="490" y="298" text-anchor="middle" class="tt">tasks</text>
+  <text x="490" y="318" text-anchor="middle" class="ts">TaskSpec · Registry · Factory</text>
+  <text x="490" y="337" text-anchor="middle" class="ts">persistents · sayhello</text>
+  <rect x="620" y="276" width="190" height="76" rx="10" class="box"/>
+  <text x="715" y="298" text-anchor="middle" class="tt">states</text>
+  <text x="715" y="318" text-anchor="middle" class="ts">Repo · Reconciler · Ledger</text>
+  <text x="715" y="337" text-anchor="middle" class="ts">ent 生成码（未入库）</text>
+  <rect x="845" y="276" width="225" height="76" rx="10" class="box"/>
+  <text x="957" y="298" text-anchor="middle" class="tt">queue</text>
+  <text x="957" y="318" text-anchor="middle" class="ts">machinery 裁剪 fork（Redis only）</text>
+  <text x="957" y="337" text-anchor="middle" class="ts">broker · backend · lock · worker</text>
+  <g>
+    <line x1="270" y1="246" x2="270" y2="274" class="ln"/><line x1="470" y1="246" x2="470" y2="274" class="ln"/>
+    <line x1="670" y1="246" x2="670" y2="274" class="ln"/><line x1="890" y1="246" x2="890" y2="274" class="ln"/>
+  </g>
+  <rect x="728" y="253" width="80" height="20" rx="10" class="pill-r"/><text x="768" y="267" text-anchor="middle" class="tw">ent 未入库</text>
+  <rect x="918" y="253" width="56" height="20" rx="10" class="pill-y"/><text x="946" y="267" text-anchor="middle" class="tw">零单测</text>
+  <line x1="395" y1="314" x2="372" y2="314" class="ln-d"/>
+  <line x1="585" y1="314" x2="618" y2="314" class="ln-d"/>
+  <line x1="810" y1="314" x2="843" y2="314" class="ln-d"/>
+
+  <line x1="270" y1="352" x2="270" y2="414" class="ln"/>
+  <text x="282" y="388" class="ts">gRPC · unix socket</text>
+  <line x1="715" y1="352" x2="715" y2="414" class="ln"/>
+  <text x="727" y="388" class="ts">ent / SQL</text>
+  <line x1="957" y1="352" x2="957" y2="414" class="ln"/>
+  <text x="969" y="388" class="ts">list · zset · string</text>
+  <rect x="170" y="416" width="200" height="60" rx="10" class="box-g"/>
+  <text x="270" y="441" text-anchor="middle" class="tt">dm 服务（外部）</text>
+  <text x="270" y="461" text-anchor="middle" class="ts">ListClusterNodesStatus</text>
+  <rect x="620" y="416" width="190" height="60" rx="10" class="box-g"/>
+  <text x="715" y="441" text-anchor="middle" class="tt">PostgreSQL</text>
+  <text x="715" y="461" text-anchor="middle" class="ts">task_persistents（事实源）</text>
+  <rect x="845" y="416" width="225" height="60" rx="10" class="box-g"/>
+  <text x="957" y="441" text-anchor="middle" class="tt">Redis</text>
+  <text x="957" y="461" text-anchor="middle" class="ts">队列 · 状态 · 延迟集合 · 锁 · 账本</text>
+
+  <rect x="180" y="524" width="300" height="52" rx="10" class="box-y"/>
+  <text x="330" y="546" text-anchor="middle" class="t" style="font-weight:600">cmd/datamigrate → migrations</text>
+  <text x="330" y="565" text-anchor="middle" class="ts">Atlas 版本化迁移 · 自动建库 · dry-run</text>
+  <rect x="520" y="524" width="300" height="52" rx="10" class="box-y"/>
+  <text x="670" y="546" text-anchor="middle" class="t" style="font-weight:600">cmd/mock-dm</text>
+  <text x="670" y="565" text-anchor="middle" class="ts">dm 本地桩 · 自动生成节点表</text>
+  <rect x="860" y="524" width="210" height="52" rx="10" class="box-r"/>
+  <text x="965" y="546" text-anchor="middle" class="t" style="font-weight:600">metrics</text>
+  <text x="965" y="565" text-anchor="middle" class="tr">63 项契约 · 零埋点</text>
+</svg>
+<figcaption><b>图 2-1 模块地图。</b>实线为运行期调用，虚线为测试或包间类型依赖（tasks 依赖 dispatch 的 Dispatcher 与 states 的 TaskPersistent；Reconciler 依赖 queue 的 Backend 接口）。红色 / 黄色标签是本报告确认的问题点：ent 生成码未入库（I-01）、queue 没有任何测试（I-18）、指标契约未落地（I-17）。</figcaption>
+</figure>
+
+<h2 id="s3"><span class="no">3</span>架构与数据流</h2>
+
+<h3>3.1 核心不变量与两阶段发布</h3>
+<p>设计的主心骨是一句话：<b><code>task_persistents</code> 是唯一事实源，Redis 里的东西都可以丢</b>。持久化任务在发布之前先落表，随后按 phase 推进：认领（pending → dispatching）与发布确认（→ dispatched）分开，发布失败就 Requeue，任何一步卡住都交给对账回收。由此得到的是“至少一次”投递——文档也明确要求消费端按 IdempotencyKey 幂等。</p>
+
+<figure class="fig" id="fig-3-1">
+<svg viewBox="0 0 1130 730" role="img" aria-label="stateflux 核心数据流时序图">
+  <rect x="20" y="530" width="1090" height="34" rx="8" class="band-g"/>
+  <rect x="20" y="568" width="1090" height="148" rx="10" class="band"/>
+  <g>
+    <rect x="19" y="24" width="132" height="44" rx="9" class="box-b"/><text x="85" y="43" text-anchor="middle" class="tt">CronScheduler</text><text x="85" y="60" text-anchor="middle" class="ts">定时触发</text>
+    <rect x="179" y="24" width="132" height="44" rx="9" class="box-b"/><text x="245" y="43" text-anchor="middle" class="tt">Publisher</text><text x="245" y="60" text-anchor="middle" class="ts">发布通道</text>
+    <rect x="339" y="24" width="132" height="44" rx="9" class="box-g"/><text x="405" y="43" text-anchor="middle" class="tt">PostgreSQL</text><text x="405" y="60" text-anchor="middle" class="ts">task_persistents</text>
+    <rect x="499" y="24" width="132" height="44" rx="9" class="box-b"/><text x="565" y="43" text-anchor="middle" class="tt">Dispatcher</text><text x="565" y="60" text-anchor="middle" class="ts">节点匹配 · 路由</text>
+    <rect x="659" y="24" width="132" height="44" rx="9" class="box-y"/><text x="725" y="43" text-anchor="middle" class="tt">Redis</text><text x="725" y="60" text-anchor="middle" class="ts">队列 / 执行状态</text>
+    <rect x="819" y="24" width="132" height="44" rx="9" class="box-b"/><text x="885" y="43" text-anchor="middle" class="tt">Worker</text><text x="885" y="60" text-anchor="middle" class="ts">执行 handler</text>
+    <rect x="979" y="24" width="132" height="44" rx="9" class="box-r"/><text x="1045" y="43" text-anchor="middle" class="tt">Reconciler</text><text x="1045" y="60" text-anchor="middle" class="ts">对账</text>
+  </g>
+  <g class="life">
+    <line x1="85" y1="68" x2="85" y2="716"/><line x1="245" y1="68" x2="245" y2="716"/><line x1="405" y1="68" x2="405" y2="716"/><line x1="565" y1="68" x2="565" y2="716"/><line x1="725" y1="68" x2="725" y2="716"/><line x1="885" y1="68" x2="885" y2="716"/><line x1="1045" y1="68" x2="1045" y2="716"/>
+  </g>
+  <path d="M85,104 h56 v20 h-50" class="ln"/>
+  <text x="150" y="119" class="lab ts">① tick · SETNX 防重锁</text>
+  <line x1="85" y1="152" x2="243" y2="152" class="ln"/><text x="165" y="146" text-anchor="middle" class="lab ts">② Dispatch(batch)</text>
+  <line x1="245" y1="186" x2="403" y2="186" class="ln"/><text x="325" y="180" text-anchor="middle" class="lab ts">③ 落表 pending（逐行）</text>
+  <line x1="245" y1="220" x2="403" y2="220" class="ln"/><text x="325" y="214" text-anchor="middle" class="lab ts">④ 认领 → dispatching</text>
+  <line x1="245" y1="254" x2="563" y2="254" class="ln"/><text x="405" y="248" text-anchor="middle" class="lab ts">⑤ Dispatch(sig)</text>
+  <line x1="565" y1="288" x2="723" y2="288" class="ln"/><text x="645" y="282" text-anchor="middle" class="lab ts">⑥ 匹配节点表 → 路由键</text>
+  <line x1="565" y1="322" x2="723" y2="322" class="ln"/><text x="645" y="316" text-anchor="middle" class="lab ts">⑦ 写状态 + RPUSH</text>
+  <line x1="245" y1="356" x2="403" y2="356" class="ln"/><text x="325" y="350" text-anchor="middle" class="lab ts">⑧ MarkDispatched（批量）</text>
+  <line x1="725" y1="396" x2="883" y2="396" class="ln-d"/><text x="805" y="390" text-anchor="middle" class="lab ts">⑨ BLPOP（无 ACK）</text>
+  <line x1="885" y1="430" x2="727" y2="430" class="ln-d"/><text x="805" y="424" text-anchor="middle" class="lab ts">⑩ RECEIVED / STARTED</text>
+  <path d="M885,456 h-44 v20 h38" class="ln"/>
+  <text x="897" y="473" class="lab ts">⑪ 执行 handler</text>
+  <line x1="885" y1="506" x2="407" y2="506" class="ln"/><text x="645" y="500" text-anchor="middle" class="lab ts">⑫ 成功 → 内联 MarkTerminal</text>
+  <text x="34" y="552" class="t">对账：每个节点每 30 秒一轮；首轮在 worker 启动之前执行（启动恢复）</text>
+  <text x="1096" y="586" text-anchor="end" class="tr lab">问题区：PENDING / STARTED / RETRY 与查询出错一律 Requeue（I-02）</text>
+  <line x1="1045" y1="608" x2="407" y2="608" class="ln"/><text x="725" y="602" text-anchor="middle" class="lab ts">⑬ Inflight：updated_at 超时的行</text>
+  <line x1="1045" y1="642" x2="727" y2="642" class="ln"/><text x="885" y="636" text-anchor="middle" class="lab ts">⑭ GetState(task_{id})</text>
+  <line x1="1045" y1="676" x2="407" y2="676" class="ln-r"/><text x="725" y="670" text-anchor="middle" class="lab ts">⑮ 有终态 → 落表；否则 Requeue</text>
+  <line x1="1045" y1="704" x2="247" y2="704" class="ln-r"/><text x="645" y="698" text-anchor="middle" class="lab ts">⑯ DispatchPending(nil)：重发全部 pending 行</text>
+</svg>
+<figcaption><b>图 3-1 一次持久化任务的完整生命周期。</b>①–⑫ 是顺利路径；⑬–⑯ 是对账。红色区域是问题所在：对账只认 backend 的 SUCCESS / FAILURE 为终态，任务在队列里等待（PENDING）、正在执行（STARTED）、重试退避（RETRY）时被扫到，都会走 ⑮ 的 Requeue 回到 ① 重新发布——副本与原消息并存。⑧ 的确认在整批发布完才做，⑨ 的 BLPOP 没有确认机制，两者共同放大了“至少一次”的窗口。</figcaption>
+</figure>
+
+<h3>3.2 阶段状态机</h3>
+<figure class="fig" id="fig-3-2">
+<svg viewBox="0 0 1160 344" role="img" aria-label="task_persistents 阶段状态机">
+  <path d="M100,60 C100,18 180,18 180,60" class="ln-d"/>
+  <text x="196" y="26" class="ts">冻结：资源被禁用时 pending 行不出库</text>
+  <text x="196" y="44" class="tr">不可路由的行在这里无限循环（X1）</text>
+  <rect x="60" y="60" width="160" height="60" rx="10" class="box-b"/><text x="140" y="86" text-anchor="middle" class="tt">pending</text><text x="140" y="106" text-anchor="middle" class="ts">phase 0 · 落表即此态</text>
+  <rect x="360" y="60" width="160" height="60" rx="10" class="box-b"/><text x="440" y="86" text-anchor="middle" class="tt">dispatching</text><text x="440" y="106" text-anchor="middle" class="ts">phase 1 · 已认领，待发布</text>
+  <rect x="660" y="60" width="160" height="60" rx="10" class="box-b"/><text x="740" y="86" text-anchor="middle" class="tt">dispatched</text><text x="740" y="106" text-anchor="middle" class="ts">phase 2 · 在途</text>
+  <rect x="960" y="60" width="160" height="60" rx="10" class="box-g"/><text x="1040" y="86" text-anchor="middle" class="tt">terminal</text><text x="1040" y="106" text-anchor="middle" class="ts">phase 3 · 终态</text>
+  <line x1="220" y1="90" x2="358" y2="90" class="ln"/>
+  <text x="290" y="144" text-anchor="middle" class="ts lab">① 认领：写入 claimed_node = 发布节点</text>
+  <line x1="520" y1="90" x2="658" y2="90" class="ln"/>
+  <text x="590" y="144" text-anchor="middle" class="ts lab">② 发布成功后批量 MarkDispatched</text>
+  <line x1="820" y1="90" x2="958" y2="90" class="ln"/>
+  <text x="890" y="144" text-anchor="middle" class="ts lab">③ 成功内联回写 / 对账收敛</text>
+  <path d="M440,120 C440,215 140,215 140,120" class="ln"/>
+  <text x="290" y="218" text-anchor="middle" class="ts lab">Requeue：发布失败 / 对账回收</text>
+  <path d="M740,120 C740,330 100,330 100,120" class="ln-r"/>
+  <text x="420" y="296" text-anchor="middle" class="ts lab">Requeue：对账回收（created_at 不变，下一轮仍排在队首）</text>
+  <text x="420" y="316" text-anchor="middle" class="tr lab">PENDING / STARTED / RETRY / 查询出错都走这条边（X2 · X4）</text>
+  <line x1="1040" y1="120" x2="1040" y2="168" class="ln-d"/>
+  <rect x="960" y="170" width="160" height="64" rx="10" class="box-n"/>
+  <text x="1040" y="190" text-anchor="middle" class="tt">outcome</text>
+  <text x="1040" y="210" text-anchor="middle" class="ts">succeeded / failed</text>
+  <text x="1040" y="227" text-anchor="middle" class="tr">dead（从未写入）</text>
+</svg>
+<figcaption><b>图 3-2 <code>task_persistents</code> 的阶段状态机</b>（定义于 <code>states/task_persistent.go:34-39</code>）。骨架清晰，但缺少两个关键状态：<b>没有“执行中”</b>（排队与执行都是 dispatched，对账无法区分）和 <b>没有“死信”</b>（<code>TaskOutcomeDead</code> 枚举存在，但全仓没有写入点——注定失败的行永远不会被终止，只会无限重排）。</figcaption>
+</figure>
+
+<h3>3.3 选点与路由</h3>
+<p>队列按“资源 × 节点”划分（<code>queue:&lt;resource&gt;/&lt;node&gt;</code>）。发布前 <code>Dispatcher</code> 用 Attribute headers 过滤在线节点（vpc 交集、角色、标签全部满足），再按三级偏好选点：<b>① ClaimedNode → ② TargetNode → ③ HashBucket</b>，前者不在候选内才顺延到下一级。过滤与哈希本身实现正确、单测充分（dispatch 包覆盖 94.4%）。问题出在 ① 的取值上：</p>
+
+<figure class="fig" id="fig-3-3">
+<svg viewBox="0 0 1140 300" role="img" aria-label="选点优先级与实验 X7 结果">
+  <rect x="24" y="30" width="260" height="76" rx="10" class="box"/>
+  <text x="154" y="52" text-anchor="middle" class="tt">pending 行 × 12</text>
+  <text x="154" y="72" text-anchor="middle" class="ts">其中 6 行 node = node-3（用户指定）</text>
+  <text x="154" y="91" text-anchor="middle" class="ts">12 个互不相同的 hash_bucket</text>
+  <line x1="284" y1="68" x2="326" y2="68" class="ln"/>
+  <rect x="328" y="30" width="290" height="76" rx="10" class="box"/>
+  <text x="473" y="52" text-anchor="middle" class="tt">ClaimPending（发布节点 = node-1）</text>
+  <text x="473" y="72" text-anchor="middle" class="ts">SET claimed_node = 'node-1'</text>
+  <text x="473" y="91" text-anchor="middle" class="ts">并作为 AttributeClaimedNode 注入签名</text>
+  <line x1="473" y1="106" x2="473" y2="138" class="ln"/>
+  <rect x="328" y="140" width="290" height="104" rx="10" class="box-r"/>
+  <text x="473" y="162" text-anchor="middle" class="tt">pickNode（dispatch/dispatcher.go:158）</text>
+  <text x="473" y="185" text-anchor="middle" class="tr">① ClaimedNode：node-1 在线 → 必中，直接返回</text>
+  <text x="473" y="206" text-anchor="middle" class="ts">② TargetNode（用户指定）</text>
+  <text x="473" y="226" text-anchor="middle" class="ts">③ HashBucket（哈希分片）</text>
+  <text x="626" y="216" class="tr">← ②③ 永远走不到</text>
+
+  <text x="660" y="44" class="tt">结果：消息落入的队列（X7，每行 26px）</text>
+  <text x="786" y="71" text-anchor="end" class="ts">queue:rx_route/node-1</text>
+  <rect x="792" y="56" width="312" height="22" rx="4" class="bar-red"/><text x="1112" y="71" class="t" style="font-weight:600">12</text>
+  <text x="786" y="105" text-anchor="end" class="ts">queue:rx_route/node-2</text>
+  <rect x="792" y="90" width="2" height="22" class="bar-e"/><text x="802" y="105" class="t">0</text>
+  <text x="786" y="139" text-anchor="end" class="ts">queue:rx_route/node-3</text>
+  <rect x="792" y="124" width="2" height="22" class="bar-e"/><text x="802" y="139" class="t">0</text>
+
+  <text x="660" y="190" class="tt">对照：不写 claimed_node，60 个哈希桶（每个 5px）</text>
+  <text x="786" y="223" text-anchor="end" class="ts">node-1</text>
+  <rect x="792" y="208" width="75" height="20" rx="4" class="bar-grn"/><text x="875" y="222" class="t">15</text>
+  <text x="786" y="251" text-anchor="end" class="ts">node-2</text>
+  <rect x="792" y="236" width="115" height="20" rx="4" class="bar-grn"/><text x="915" y="250" class="t">23</text>
+  <text x="786" y="279" text-anchor="end" class="ts">node-3</text>
+  <rect x="792" y="264" width="110" height="20" rx="4" class="bar-grn"/><text x="910" y="278" class="t">22</text>
+</svg>
+<figcaption><b>图 3-3 <code>claimed_node</code> 让后两级选点失效（实验 X7）。</b>认领时写入的 <code>claimed_node</code> 是发布节点自己（<code>states/task_persistent.go:261</code>），它必然在候选集里，于是第一级必中：12 行全部落到 node-1，用户指定的 node-3 与 12 个哈希桶都没有起作用。去掉 claimed_node 后同样的哈希逻辑能把 60 个桶均匀打散（15 / 23 / 22）——问题不在哈希，在优先级的取值。</figcaption>
+</figure>
+
+<h3>3.4 持久化转发</h3>
+<p>为了让数据库写入收敛在 leader，其它节点提交持久化任务时不直接落表，而是走一条转发链路（DESIGN.md D18）：</p>
+<ol>
+  <li>生产方组装好完整签名（含自己生成的雪花 ID），打上 <code>AttributePersistent</code> 标记，交给 <code>Dispatcher</code>；</li>
+  <li>Dispatcher 去掉标记，把签名 JSON 编码进 <code>persistent_forward</code> 的参数（<code>{"signature": "..."}</code>），以 <code>AttributeRoles=LEADER</code> 只投给 leader；</li>
+  <li>leader 上的 <code>tasks/persistents</code> 收到后：落表 → 认领 → 解码并重发内层签名 → <code>MarkDispatched</code>。</li>
+</ol>
+<p>链路本身实现得很完整（幂等、重复投递、类型还原都有处理和单测），但它的代价与收益不对称，见问题 I-09 与 I-14。</p>
+
+<h3>3.5 设计亮点</h3>
+<div class="callout ok">
+<ul style="margin:4px 0">
+<li><b>决策记录质量高。</b>DESIGN.md 的 D1–D19 写清了每个取舍的代价（“至少一次”“失败走对账”），§5 还对旧系统的需求做了逐项承载评估。本报告指出的多处问题，恰恰是文档承诺的语义在实现中走样——有这份文档才能对照出来。</li>
+<li><b>包边界干净。</b>dispatch 不感知表行与状态流转，states 收拢全部数据库访问，tasks 一目录一任务。接口切得小（<code>PendingDispatcher</code>、<code>Publisher</code>、<code>TaskPersistentRepo</code>），便于替换与测试。</li>
+<li><b>约束解析不静默。</b><code>ParseLabels</code> 与 <code>headerLabels</code> 遇到非法输入直接报错而不是忽略，注释写明理由：“静默丢弃约束会把任务投到不满足约束的节点”。</li>
+<li><b>迁移体系扎实。</b>ent schema → Atlas 版本化迁移 → 独立的 <code>datamigrate</code>，自带账本读写实现，支持自动建库、dry-run、重复执行幂等；单文件单事务。覆盖率 74%–93%。</li>
+<li><b>配置体系一致。</b>一张登记表派生 ini 键、命令行参数与默认值，未知键直接拒绝，不读环境变量；测试覆盖 93%。</li>
+<li><b>场景化集成测试 harness。</b>用真实的 PostgreSQL / Redis 加进程内 dm 桩，把冒烟、定时、失败、启动恢复、转发 5 条生命周期路径串起来，单次运行约 7 秒。</li>
+<li><b>指标契约先行。</b>63 项指标按“低基数、可归因、可聚合”三条原则定义，附带 PromQL 与告警基线——落地时不需要重新设计。</li>
+<li><b>queue fork 的改进。</b>Redis 客户端改由调用方持有，context 贯穿全部 backend 调用，日志统一到 slog，JSON 解码用 <code>UseNumber</code> 保持整数精度，panic 可恢复。</li>
+</ul>
+</div>
+
+<h2 id="s4"><span class="no">4</span>问题清单</h2>
+<p class="muted">共 24 项，按严重度排列。每条给出位置、机理、证据、影响与建议。</p>
+
+<h3>4.1 P0 · 阻断（1 项）</h3>
+
+<div class="issue p0">
+<h4><span class="badge b-p0">P0</span> I-01 主干无法从干净检出构建：<code>states/ent/</code> 整目录被忽略 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>现象</dt><dd><code>.gitignore:10</code> 的 <code>ent/</code> 规则没有前导斜杠，会匹配任意层级的 <code>ent/</code> 目录，于是 <code>states/ent/</code> 整个被排除——包括文档称之为“表结构唯一来源”的 <code>states/ent/schema/task_persistent.go</code>。仓库里 <code>states/</code> 下只有 4 个手写文件。</dd>
+<dt>证据</dt><dd><pre><code>$ git archive HEAD | tar -x -C /tmp/stateflux-clean &amp;&amp; cd /tmp/stateflux-clean &amp;&amp; go build ./...
+states/client.go:14:2: no required module provides package github.com/improvtrace/stateflux/states/ent; to add it:
+	go get github.com/improvtrace/stateflux/states/ent
+states/client.go:15:2: no required module provides package github.com/improvtrace/stateflux/states/ent/taskpersistent; to add it:
+	go get github.com/improvtrace/stateflux/states/ent/taskpersistent</code></pre>
+本机能编译、单测全绿，只是因为本地磁盘上还留着未入库的生成物。</dd>
+<dt>影响</dt><dd>任何新克隆（新同事、CI、部署机）都无法构建；<code>make ent</code> 也无从生成，因为 schema 源文件本身不在库里。与 <code>Makefile:41</code>“生成码均随仓库提交，克隆后无需生成即可构建”和 <code>README.md:106</code> 的声明直接矛盾。这条规则来自旧布局的提交 <code>6eba5e0</code>（“生成码移出版本控制”），重构到 <code>states/ent</code> 后没有同步调整。</dd>
+<dt>建议</dt><dd>把 <code>ent/</code> 改成精确路径或直接删除，并提交 <code>states/ent</code>（schema 加生成码约 6.9k 行）。如果坚持生成码不入库，至少必须入库 <code>schema/</code> 与 <code>generate.go</code>，并在 README 写明构建前先 <code>make ent</code>。无论哪种，都应加一条“干净检出构建”的 CI（I-16）。</dd>
+</dl>
+</div>
+
+<h3>4.2 P1 · 严重：正确性与数据丢失（6 项）</h3>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-02 对账把“排队中 / 执行中 / 重试中 / 查询出错”一律当作状态丢失，回炉重派 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>states/reconcile.go:116-122</code>（timedOut）、<code>:127-146</code>（settle）</dd>
+<dt>机理</dt><dd>在途判定只看 <code>updated_at</code>（即发布时刻）是否超过 <code>max(timeout_ms, 30s) + 30s</code>。随后 <code>GetState</code> 只有 SUCCESS / FAILURE 算终态，其余所有分支——包括 <code>err != nil</code>——全部 <code>Requeue</code>。而任务在队列里排队、正在执行、重试退避期间，backend 的状态恰好就是 PENDING / STARTED（RETRY 会被 <code>SetStatePending</code> 立即覆盖，见 <code>queue/machinery.go:814</code> 与 <code>queue/backend.go:188</code>）。</dd>
+<dt>证据</dt><dd>实验 X2：6 行任务（并发 1，每次执行 0.8 秒）发布后回拨 <code>updated_at</code>，日志显示 1 行 <code>state=STARTED</code>、5 行 <code>state=PENDING</code> 全部被 requeue 并再次发布；最终 6 行执行了 <b>12 次</b>。
+<pre><code>states: no terminal task state found, requeueing ... state=STARTED
+states: no terminal task state found, requeueing ... state=PENDING      （共 5 行）
+schedule: pending tasks claimed count=6 resources=[rx_slow]
+schedule: publish batch completed claimed=6 dispatched=6 requeued=0
+RESULT rows=6 executions_completed_before_age=0 total_executions=12 rows_executed_more_than_once=6 per_row=map[0:2 1:2 2:2 3:2 4:2 5:2] terminal_rows=6 ledger_entries_left=6</code></pre>
+实验 X4：让 backend 分别返回连接错误、<code>redis.Nil</code>、PENDING、STARTED、RETRY，行全部回到 pending；只有 SUCCESS / FAILURE 才落终态。</dd>
+<dt>影响</dt><dd>默认参数下，任何排队或执行超过约 90 秒的任务都会被周期性复制（每 2 分钟左右一份）：积压时副本让队列更长，形成正反馈放大；长任务被重复执行；Redis 短暂不可达超过 90 秒，恢复后会把全部在途任务整体重跑。文档 D3 写的是“重派仅在 Redis 状态丢失（崩溃）后发生”，与实现不符。另外多节点对账读到的在途快照可能已过期，而 <code>Requeue</code> 没有乐观并发条件，会与别的节点刚完成的重派相撞再多发一次（这一条是代码走查的推断，未实测）。</dd>
+<dt>建议</dt><dd>① <code>GetState</code> 返回非 <code>redis.Nil</code> 的错误时跳过本轮，不重排。② 给行加“执行中”状态：worker 取到消息后把行推进到 <code>running</code> 并带 <code>started_at</code> / 租约心跳，对账只回收租约过期的行。③ 重派前先确认队列与延迟集合里确实没有该 UUID。④ <code>Requeue</code> 加 <code>AND updated_at = 快照值</code> 的乐观条件。</dd>
+</dl>
+</div>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-03 永久不可路由的行没有出口，并饿死其后所有任务 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>scheduler.go:333-337</code>（Batch = 100）、<code>states/task_persistent.go:240</code>（<code>ORDER BY created_at</code>）、<code>:336-345</code>（Requeue）、<code>scheduler.go:351-364</code></dd>
+<dt>机理</dt><dd>认领永远取“最老的 100 行 pending”。发布失败的行回到 pending，<code>created_at</code> 不变，下一轮仍然排在最前。D3 / D4 移除了 attempts 计数与 dead 判定，于是一旦最老的 100 行都是注定失败的行——带 vpc / label 约束（I-07）、资源已下线、label 格式非法——后面的行永远轮不到。</dd>
+<dt>证据</dt><dd>实验 X1：先落 100 行带 <code>vpc</code> 约束的任务，再落 20 行正常任务，8 秒内正常任务执行 <b>0 / 20</b>，全部停在 pending；对照组只放 99 行毒行时 20 / 20 正常执行（每轮剩一个名额）。实验 X1b：毒行与正常行分属两个资源，结果相同（0 / 20）——一个资源的毒行会拖垮全部资源。</dd>
+<dt>影响</dt><dd>这是一个全局性的活性故障：100 行毒行就能让整个调度器静默停摆，现场只有 error 日志，没有任何指标。带 vpc / label 约束的任务在当前代码下必然成为毒行，触发门槛并不高。</dd>
+<dt>建议</dt><dd>认领顺序改为 <code>ORDER BY updated_at</code>（失败的行自然排到队尾）；增加 <code>dispatch_attempts</code> 与 <code>next_dispatch_at</code>（指数退避）；重派超过上限，或遇到“不可路由”“资源未注册”这类确定性失败时直接置 <code>dead</code>。修复前，至少在落表处拦截带约束的行。</dd>
+</dl>
+</div>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-04 queue：消费出错后遗留“孤儿接收协程”，扣留消息并在停机时丢弃 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>queue/broker.go:405-447</code>（consume 遇错即返回）、<code>:228-262</code>（接收协程只在 stopChan 关闭时退出，<code>:250-256</code> 停机时丢弃手中消息）、<code>queue/machinery.go:631-651</code>（出错后立即重新 StartConsuming）</dd>
+<dt>机理</dt><dd><code>consumeOne</code> 返回错误 → <code>consume</code> 返回 → worker 循环重新 <code>StartConsuming</code>（产生新的接收协程）。但旧接收协程没有人通知它退出，它会继续 BLPOP 同一个队列，把消息塞进已经无人消费的旧 channel（容量等于并发度），塞满之后手里还扣着一条。</dd>
+<dt>证据</dt><dd>实验 X6：先放 1 条非法 JSON，再放 20 条合法消息（并发 10）。3 秒内只处理了 <b>9 条</b>，<b>11 条</b>被扣住；<code>Shutdown</code> 之后 Redis 中剩余 0 条——这 11 条既没有执行，也不在队列里，永久丢失。每多一条毒消息，协程数增加约 2 个（接收协程与延迟轮询协程），累积不释放。</dd>
+<dt>影响</dt><dd>触发条件不只是毒消息：<code>Process</code> 内任何一步 Redis 调用失败（<code>SetStateReceived / Started / Success / Failure</code>、重试时的 <code>SendTask</code>）都走同一路径。也就是说 Redis 抖动一次，就可能扣留“并发度 + 1”条消息。持久化任务可以靠对账在 90 秒后重派兜底（代价是延迟与重复），非持久化任务（sayhello、<code>persistent_forward</code>）直接丢失。</dd>
+<dt>建议</dt><dd>出错时让当前接收协程退出，并把已弹出但未处理的消息 <code>RPUSH</code> 回队列；或者不在 <code>consume</code> 里整体返回，只跳过坏消息。更彻底的做法是换成带确认的消费模型（处理中队列 + <code>BLMOVE</code>，或 Redis Streams）。并为 queue 包补上单测。</dd>
+</dl>
+</div>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-05 “优雅停机”不等待在途任务 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>queue/machinery.go:104-115</code>（Shutdown）、<code>:655-670</code>（beginGracefulQuit）、<code>entry.go:105-112</code></dd>
+<dt>机理</dt><dd><code>Shutdown()</code> 对每个 worker 调 <code>beginGracefulQuit()</code>——起一个 goroutine 去 <code>Quit()</code>，然后立即返回；它返回的 context 只等 machinery 内部的 cron（本框架从未启动它）。<code>Run</code> 等的正是这个 context，随后返回 <code>ctx.Err()</code>，<code>cmd/stateflux</code> 关闭数据库、进程退出。<code>broker.StopConsuming()</code> 内部其实会等在途处理完成，但没有任何调用方等它。</dd>
+<dt>证据</dt><dd>实验 X5：handler 阻塞期间按与 <code>Run</code> 相同的顺序停机，<b>587 微秒</b>返回，此时 handler 尚未完成。</dd>
+<dt>影响</dt><dd>停机或发版的瞬间，正在执行的 handler 被拦腰截断，非幂等的副作用可能只做了一半。<code>handlers()</code> 里“用脱离取消的 ctx 保证不丢最后一次回写”的意图落空——进程已经退出了。日志里的 “shutdown complete” 具有误导性。</dd>
+<dt>建议</dt><dd>让 <code>Shutdown()</code> 返回的 context 在所有 worker 的 <code>quitDone</code> 关闭后才完成（用一个 WaitGroup 等待），并给停机设置上限（如 30 秒）后强制返回；entry 等到之后再关闭数据库连接。</dd>
+</dl>
+</div>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-06 <code>claimed_node</code> 恒为发布节点，用户指定节点与哈希分片失效 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>states/task_persistent.go:261</code>（认领时写入认领方）、<code>scheduler.go:449-451</code>（注入 AttributeClaimedNode）、<code>dispatch/dispatcher.go:158-164</code>（优先级最高）</dd>
+<dt>机理</dt><dd>三级偏好是 ClaimedNode &gt; TargetNode &gt; HashBucket，而 ClaimedNode 永远是执行认领的那个节点。它必然在线，只要没被 vpc / label 过滤掉就一定在候选集里，于是第一级必中，表里的 <code>node</code> 与 <code>hash_bucket</code> 两列形同虚设。</dd>
+<dt>证据</dt><dd>实验 X7（图 3-3）：3 节点集群下经发布通道发布 12 行，其中 6 行指定目标 node-3、12 个不同的哈希桶，全部落入 node-1 的队列（12 / 0 / 0）。直接调用 Dispatcher 时，claimed 同时压过 target 与 hash_bucket；去掉 claimed 后 60 个哈希桶均匀散列（15 / 23 / 22）。</dd>
+<dt>影响</dt><dd>“分节点路由 / 哈希分片”在正常路径上退化成“谁发布谁执行”：定时批次由抢到 cron 锁的节点发布，整批都跑在这个节点上，节点之间无法分担负载。DESIGN.md D17 只提到 claimed_node “尚未回写选定的执行节点”，没有指出这会让后两级失效。</dd>
+<dt>建议</dt><dd>让 dispatch 选定节点后回写 <code>claimed_node</code>（或在 worker 取到消息时写入），并把优先级调整为 TargetNode &gt; HashBucket &gt; 上次执行节点；补一条“多节点下批次分布”的集成场景。</dd>
+</dl>
+</div>
+
+<div class="issue p1">
+<h4><span class="badge b-p1">P1</span> I-07 vpc / label 约束不可用：节点表从不携带 Vpcs 与 Labels <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>dispatch/nodes.go:104-117</code>（只映射 Id / Name / Ip / Role / Online）、<code>dispatch/dispatcher.go:124,143</code>（节点未声明即不匹配）</dd>
+<dt>证据</dt><dd>实验 X7：带 <code>AttributeVpcs</code> 或 <code>AttributeLabels</code> 的签名均返回 <code>dispatch: no matching execution node</code>。</dd>
+<dt>影响</dt><dd>任何带 vpc / label 约束的行都会成为 I-03 意义上的毒行：每轮被认领、失败、回 pending，无限循环。DESIGN.md:345 与 :357 记录了这是“待 dm 节点属性扩展”，但入口没有守住——约束行照常落表、照常进入认领循环。</dd>
+<dt>建议</dt><dd>在 dm 的 Node 消息里补上 vpcs / labels 并映射到 <code>Node</code>。在此之前，落表时拒绝带约束的行（或直接置 dead），不要让它们进入重派循环。</dd>
+</dl>
+</div>
+
+<h3>4.3 P2 · 中等：语义缺口与工程风险（9 项）</h3>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-08 重派会重置重试预算，<code>max_attempts</code> 从不生效 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>scheduler.go:423</code>（每次组装 Signature 都取 <code>ts.Retries</code>）、<code>tasks/task.go:39</code>（MaxAttempts 只落表）、<code>states/reconcile.go:124-126</code>（注释自述“无次数上限”）</dd>
+<dt>证据</dt><dd>实验 X3：<code>Retries=2</code>（每条链 3 次）的恒败任务，在对账重派后共执行 <b>6 次</b>。</dd>
+<dt>影响</dt><dd>重试预算只约束单条链，对账每重派一次就多出一条完整的链。<code>Retries</code> 达到 10 左右（斐波那契退避累计超过 90 秒）的失败任务会周期性派生新链，直到某次对账恰好读到 FAILURE。</dd>
+<dt>建议</dt><dd>把剩余重试次数落在行上并随重派递减；<code>max_attempts</code> 要么真正约束，要么删除。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-09 转发落表丢失任务规格的预算，重试次数由生产方决定 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>tasks/persistents/persistents.go:208</code>（用空 spec 取缺省值）、<code>:116</code>（原样重发内层签名）</dd>
+<dt>证据</dt><dd>实验 X8：spec 声明 <code>Timeout=10m</code>、<code>MaxAttempts=5</code> 的任务经转发落表后是 <code>timeout_ms=60000</code>、<code>max_attempts=3</code>；内层签名的 <code>RetryCount=7</code>（生产方随意填写）被原样重发。</dd>
+<dt>影响</dt><dd>经转发提交的长任务，对账阈值仍是 60 秒——不到 2 分钟就开始重复执行，是 I-02 最现实的触发器；“重试由任务规格统一约束”被绕过。</dd>
+<dt>建议</dt><dd>转发侧按 resource 查 Registry 取 spec（把 Registry 注入 Forwarder 即可）；行上的 <code>timeout_ms</code> 应来源于 spec 而不是框架缺省值。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-10 没有框架级去重，“按 IdempotencyKey 幂等”无从落地 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd><code>entry.go:177-209</code>（包装 handler 不检查行状态）、<code>tasks/task.go:63-65</code>（handler 签名只有 payload 与 taskID）</dd>
+<dt>证据</dt><dd>实验 X2：6 行都已 terminal / succeeded，副本到达时仍被完整执行。</dd>
+<dt>影响</dt><dd>文档多处要求“消费端必须按 IdempotencyKey 幂等”，但 handler 既拿不到幂等键（除非业务自己塞进 payload），框架也不做任何去重。“至少一次”的全部成本都压给了业务代码。</dd>
+<dt>建议</dt><dd>包装层在执行前读一次行状态，已是 terminal 直接跳过（一次主键查询的代价）；并发副本用 <code>UPDATE … SET phase=running WHERE id=? AND phase=dispatched</code> 原子认领，失败则放弃；把幂等键传给 handler。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-11 <code>Timeout</code> 不约束执行，卡死的 handler 永不超时</h4>
+<dl>
+<dt>位置</dt><dd><code>states/reconcile.go:116-122</code> 是 <code>TimeoutMs</code> 全仓唯一的读取点</dd>
+<dt>影响</dt><dd>没有任何超时机制传到 handler（签名无 ctx，也没有计时器），<code>timeout_ms</code> 只是对账阈值。handler 卡死会永久占用消费槽位（并发度耗尽后队列只进不出），同时该行每 2 分钟被重派一份新的卡死副本。</dd>
+<dt>建议</dt><dd>提供带 <code>context.Context</code> 的 handler 形态，框架按 <code>timeout_ms</code> 设置 deadline，超时计入失败与重试。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-12 事实源表只增不删；Ledger 只写不读 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>位置</dt><dd>全仓没有清理逻辑；<code>states/ledger.go:57</code> 的 <code>TaskID</code> 没有任何调用点；成功内联回写路径不清理 Ledger（只有对账 <code>finish</code> 清理）</dd>
+<dt>证据</dt><dd>实验 X2 结束时 6 行全部 terminal，Redis 账本里仍留着 6 条记录。</dd>
+<dt>影响</dt><dd><code>task_persistents</code> 每个持久化任务一行、永不归档；Redis 账本 hash 每个任务一个 field、没有 TTL。</dd>
+<dt>建议</dt><dd>终态行归档、分表或按 <code>finished_at</code> 定期删除；Ledger 要么真正用起来（例如重派前查重），要么删除。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-13 发布路径没有超时，节点表刷新时全局串行</h4>
+<dl>
+<dt>位置</dt><dd><code>dispatch/nodes.go:91-123</code>（命中缓存也要拿互斥锁；缓存过期时持锁调用 dm）、<code>dispatch/dm.go:71-84</code>（RPC 没有 deadline）、<code>tasks/persistents/persistents.go:89</code>（<code>context.Background()</code>）</dd>
+<dt>影响</dt><dd>dm 停响应时，一次刷新会卡住本进程的所有发布——定时批次、对账重派、转发重发——而且没有超时，listener 与 reconciler 两个循环都会被挂住。<code>scheduler.go:50-52</code> 的注释写着“调度逻辑必须非阻塞（重活走带超时的调用）”，实际上没有任何调用方设置 deadline。</dd>
+<dt>建议</dt><dd>RPC 加 1–3 秒超时；刷新改用 singleflight，只在交换指针时加锁，过期期间返回旧表；给 <code>Dispatch</code> 的各调用方设置 ctx 超时。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-14 持久化转发的代价与收益不对称</h4>
+<dl>
+<dt>分析</dt><dd>生产方 → 包装成 <code>persistent_forward</code>（非 Durable）→ 只投 leader → leader 落表 → 重发。落表之前消息只存在于 Redis：此刻 Redis 丢数据或 leader 侧消费中断，内层任务没有任何记录，对账无从恢复。文档“由队列重试与对账恢复通道兜底”只对落表之后成立。</dd>
+<dt>其它代价</dt><dd>内层签名的 JSON 被转义后再包一层 JSON（体积约翻倍）；所有写入汇到 leader（单点）；转发侧拿不到 spec（I-09）。而收益只是“生产方不必连 PG”——但生产方仍需自己生成雪花 ID 并组装完整签名。</dd>
+<dt>建议</dt><dd>评估让生产方直接落表（一条 INSERT，pending 行会被恢复通道带走），或暴露 gRPC 提交接口（即 DESIGN.md §5.3 G1 的方案 a）。若保留转发，至少确认“落表前丢失”是可接受的，并在文档写明。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-15 信号被处理两遍</h4>
+<dl>
+<dt>位置</dt><dd><code>entry.go:269-271</code>（没有设置 <code>NoUnixSignals</code>）、<code>queue/machinery.go:620-624</code>、<code>cmd/stateflux/main.go:71</code></dd>
+<dt>影响</dt><dd>cobra 的 <code>NotifyContext</code> 与 machinery 自带的 handler 同时响应 SIGTERM，两套停机逻辑并发执行；machinery 的“第二次信号 = 强退”语义还会往已经无人读取的错误通道写数据。目前没出问题是因为两边恰好都幂等。</dd>
+<dt>建议</dt><dd>只保留一处信号处理：要么给 queue 配置 <code>NoUnixSignals</code>，要么从 entry 中去掉 <code>NotifyContext</code>。</dd>
+</dl>
+</div>
+
+<div class="issue p2">
+<h4><span class="badge b-p2">P2</span> I-16 没有 CI</h4>
+<dl>
+<dt>现象</dt><dd>仓库没有任何 CI 配置文件。I-01 这种“主干不可构建”的问题就是这样进了 main。</dd>
+<dt>建议</dt><dd>最小流水线：干净克隆后 <code>go build ./...</code>、<code>go vet -tags=integration ./...</code>、<code>go test ./...</code>，再起 PostgreSQL / Redis 跑 <code>make integration</code>。</dd>
+</dl>
+</div>
+
+<h3>4.4 P3 · 低：改进项（8 项）</h3>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-17 指标契约先行但零落地</h4>
+<dl>
+<dt>现象</dt><dd><code>metrics/catalog.go</code> 定义了 63 项指标，README 质量很高，但没有任何运行时代码 import 这个包，也没有 <code>/metrics</code> 端点；OpenTracing 的全局 tracer 从未设置，链路追踪实际是 no-op。</dd>
+<dt>影响</dt><dd>本报告里最危险的几个故障——重复执行、饿死、消息扣留——在生产上只能靠翻 error 日志发现。</dd>
+<dt>建议</dt><dd>先落 README 自己规划的 29 项 P0 中最关键的几项：<code>publish_rows_requeued_total</code>、<code>reconcile_rows_timed_out_total</code>、<code>reconcile_settled_total{outcome="requeued"}</code>、<code>task_executions_total</code>、<code>queue_pending_messages</code>；用 OpenTelemetry 替换已废弃的 opentracing。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-18 测试结构失衡</h4>
+<dl>
+<dt>现象</dt><dd><code>queue</code>（3.6k 行并发核心）、<code>states</code>、<code>cmd/stateflux</code>、<code>cmd/datamigrate</code> 没有任何测试文件，它们的覆盖完全来自 examples 的 5 个顺利路径场景（见 §6）。</dd>
+<dt>缺口</dt><dd>没有负向场景（毒行、积压、Redis / DB 故障、dm 不可达），没有多节点 harness（防重锁、SKIP LOCKED 竞争、跨节点对账）——examples/README 的“已知边界”也承认了后两点。本报告的 12 个实验全部落在现有测试的盲区里。</dd>
+<dt>建议</dt><dd>把 X1–X8 转成回归场景；为 queue 的 broker / backend / consume 错误路径补单测。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-19 设计文档与实现漂移</h4>
+<dl>
+<dt>现象</dt><dd>DESIGN.md 有 7 处与代码不一致，README 与 examples/README 各 1 处，逐条对照见 §7。</dd>
+<dt>建议</dt><dd>把文档里的伪代码签名与 Config 字段更新到现状；D3 / D8 的表述按实现的真实语义改写（或按文档的语义修实现）。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-20 <code>queue/README.md</code> 的快速开始无法编译 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>证据</dt><dd>实验 X11：把 README 的示例原样存成 <code>main.go</code>，<code>go vet</code> 报 <code>undefined: machinery</code>——<code>&amp;machinery.RedisConfig</code> 应为 <code>&amp;queue.RedisConfig</code>。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-21 死字段与误导性的错误 <span class="badge b-exp">实验</span></h4>
+<dl>
+<dt>现象</dt><dd><code>Operator</code> 只在 Create 时写入，从不参与 handler 选择（<code>states/task_persistent.go:89,173</code>）；<code>MaxAttempts</code> 只落表不约束；<code>TaskOutcomeDead</code> 从未被写入。</dd>
+<dt>证据</dt><dd>实验 X10：用不同的幂等键插入重复主键，被 <code>ent.IsConstraintError(err) &amp;&amp; key != ""</code>（<code>:202</code>）统一当成幂等键命中，回查不到后返回 <code>states: task not found: idempotency_key k2</code>——真实原因（主键冲突）被掩盖。</dd>
+<dt>建议</dt><dd>约束错误按约束名区分；删除或落实这些字段。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-22 演示任务硬编码在生产注册表；任务没有运行期配置</h4>
+<dl>
+<dt>现象</dt><dd><code>entry.go:249-254</code> 的 <code>NewSpecs</code> 固定包含 <code>sayhello</code>：任何 <code>schedule.Run</code> 的调用方都会每 30 秒执行一次演示任务。并发、重试、启用与否全部在编译期写死，配置文件里与任务相关的只有 <code>reconcile_interval</code>。</dd>
+<dt>建议</dt><dd>sayhello 移到 examples 或改为可选；增加 <code>[tasks.&lt;resource&gt;]</code> 形式的运行期配置（enabled / concurrency / retries）。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-23 Redis key 命名不统一、没有环境前缀</h4>
+<dl>
+<dt>现象</dt><dd><code>queue:&lt;res&gt;/&lt;node&gt;</code>、<code>delayed_tasks</code>（全局）、<code>task_&lt;uuid&gt;</code>（状态键）、<code>schedule_stable:ledger</code>、<code>schedule_stable:cron:*</code>、<code>machinery_lock_*</code> 五种风格并存。同一个 Redis 库部署多套环境时会互相抢占延迟任务。</dd>
+<dt>建议</dt><dd>统一为 <code>{app}:{env}:...</code> 前缀，由配置给出。</dd>
+</dl>
+</div>
+
+<div class="issue p3">
+<h4><span class="badge b-p3">P3</span> I-24 其它小问题</h4>
+<dl>
+<dt>列举</dt><dd><ul style="margin:4px 0">
+<li><code>dispatch/dm.go:42</code> 在锁外读取 <code>started</code>，是数据竞争的写法。</li>
+<li><code>Dispatcher</code> 没有 Close 方法，dm 连接要等进程退出才释放。</li>
+<li>每个 worker（每个资源）各自起一个延迟任务轮询协程，轮询的是同一个全局有序集合（<code>queue/broker.go:266</code>）。</li>
+<li><code>Listener</code> 只有一种事件、一个 handler，却把所有定时任务的事件放在同一个循环里串行处理——某个 factory 慢会拖延其它任务。</li>
+<li>状态行 <code>stateless_%s_%d</code> 用毫秒时间戳拼 UUID，同毫秒的两次 tick 会碰撞（<code>scheduler.go:232</code>）。</li>
+</ul></dd>
+</dl>
+</div>
+
+<h2 id="s5"><span class="no">5</span>复现实验</h2>
+<p>所有实验在独立的临时模块中完成（通过 <code>replace</code> 指向本仓库），使用独立的 Redis DB 14 与独立的数据库 <code>stateflux_review</code>，不触碰项目默认的测试依赖。除特别说明外都复用 <code>examples</code> 的 harness（真实的 PostgreSQL、Redis 与进程内 dm 桩）。实验源码与运行方式见 §9.3。</p>
+
+<table class="tbl">
+<thead><tr><th style="width:44px">编号</th><th>要验证的命题</th><th>结果</th><th style="width:56px">结论</th></tr></thead>
+<tbody>
+<tr><td>X0</td><td>干净检出能否构建</td><td><code>go build ./...</code> 失败：<code>no required module provides package …/states/ent</code></td><td><span class="badge b-p0">缺陷</span></td></tr>
+<tr><td>X1</td><td>100 行不可路由的行是否饿死其后的正常行</td><td>毒行 100：后续 20 行执行 <b>0 / 20</b>，全部停在 pending。对照组毒行 99：<b>20 / 20</b></td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X1b</td><td>毒行与正常行分属不同资源时是否同样饿死</td><td>资源 A 放 100 行毒行，资源 B 的 20 行执行 <b>0 / 20</b></td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X2</td><td>排队中 / 执行中的行是否被对账重派</td><td>6 行被 requeue 并重发，执行 <b>12 次</b>，每行 2 次；行最终都是 terminal；账本残留 6 条</td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X3</td><td>重派是否重置重试预算</td><td><code>Retries=2</code>（预算 3 次）的恒败任务执行了 <b>6 次</b></td><td><span class="badge b-p2">缺陷</span></td></tr>
+<tr><td>X4</td><td>对账如何处理各种 backend 状态</td><td>连接错误、<code>redis.Nil</code>、PENDING、STARTED、RETRY → 全部回到 pending；SUCCESS / FAILURE → 落终态</td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X5</td><td>停机是否等待在途 handler</td><td>停机 <b>587 微秒</b>返回，handler 尚未完成</td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X6</td><td>一条毒消息之后的消息是否被扣留</td><td>20 条合法消息只处理 <b>9 条</b>，丢失 11 条；停机后 Redis 剩余 0；每条毒消息协程 +2</td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X7</td><td>选点优先级与约束匹配</td><td>claimed 压过 target 与 hash；vpc / label 约束均“无匹配节点”；发布通道 12 行全落 node-1（12 / 0 / 0）</td><td><span class="badge b-p1">缺陷</span></td></tr>
+<tr><td>X8</td><td>转发落表是否保留 spec 的预算</td><td><code>timeout_ms=60000</code>（spec 为 600000）、<code>max_attempts=3</code>（spec 为 5）；内层 <code>RetryCount=7</code> 原样重发</td><td><span class="badge b-p2">缺陷</span></td></tr>
+<tr><td>X10</td><td>主键冲突如何报错</td><td><code>states: task not found: idempotency_key k2</code></td><td><span class="badge b-p3">缺陷</span></td></tr>
+<tr><td>X11</td><td><code>queue/README.md</code> 的示例能否编译</td><td><code>undefined: machinery</code></td><td><span class="badge b-p3">缺陷</span></td></tr>
+</tbody>
+</table>
+<p class="small muted">作为基线，项目自带的测试全部通过：有测试的 10 个包全绿；集成场景 5 个全过（约 6.8 秒）。</p>
+
+<h3>5.1 重复执行是怎么发生的（X2）</h3>
+<figure class="fig" id="fig-5-1">
+<svg viewBox="0 0 1100 330" role="img" aria-label="实验 X2：六行任务的执行时间线">
+  <rect x="150" y="36" width="900" height="222" fill="#fafbfc" stroke="none"/>
+  <g class="grid">
+    <line x1="150" y1="36" x2="150" y2="258"/><line x1="240" y1="36" x2="240" y2="258"/><line x1="330" y1="36" x2="330" y2="258"/><line x1="420" y1="36" x2="420" y2="258"/><line x1="510" y1="36" x2="510" y2="258"/><line x1="600" y1="36" x2="600" y2="258"/><line x1="690" y1="36" x2="690" y2="258"/><line x1="780" y1="36" x2="780" y2="258"/><line x1="870" y1="36" x2="870" y2="258"/><line x1="960" y1="36" x2="960" y2="258"/><line x1="1050" y1="36" x2="1050" y2="258"/>
+  </g>
+  <line x1="186" y1="36" x2="186" y2="258" stroke="#c01048" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <text x="196" y="30" class="tr">对账：6 行全部 requeue（r1 执行中，r2–r6 在队列里等待）→ 再发布 6 条副本</text>
+
+  <rect x="150" y="46" width="72" height="22" rx="3" class="bar-u"/><rect x="582" y="46" width="72" height="22" rx="3" class="bar-red"/>
+  <rect x="222" y="82" width="72" height="22" rx="3" class="bar-u"/><rect x="654" y="82" width="72" height="22" rx="3" class="bar-red"/>
+  <rect x="294" y="118" width="72" height="22" rx="3" class="bar-u"/><rect x="726" y="118" width="72" height="22" rx="3" class="bar-red"/>
+  <rect x="366" y="154" width="72" height="22" rx="3" class="bar-u"/><rect x="798" y="154" width="72" height="22" rx="3" class="bar-red"/>
+  <rect x="438" y="190" width="72" height="22" rx="3" class="bar-u"/><rect x="870" y="190" width="72" height="22" rx="3" class="bar-red"/>
+  <rect x="510" y="226" width="72" height="22" rx="3" class="bar-u"/><rect x="942" y="226" width="72" height="22" rx="3" class="bar-red"/>
+
+  <g class="ts" text-anchor="end">
+    <text x="140" y="61">r1（执行中）</text><text x="140" y="97">r2</text><text x="140" y="133">r3</text><text x="140" y="169">r4</text><text x="140" y="205">r5</text><text x="140" y="241">r6</text>
+  </g>
+  <line x1="150" y1="258" x2="1050" y2="258" class="axis"/>
+  <g class="ts" text-anchor="middle">
+    <text x="150" y="276">0s</text><text x="240" y="276">1s</text><text x="330" y="276">2s</text><text x="420" y="276">3s</text><text x="510" y="276">4s</text><text x="600" y="276">5s</text><text x="690" y="276">6s</text><text x="780" y="276">7s</text><text x="870" y="276">8s</text><text x="960" y="276">9s</text><text x="1050" y="276">10s</text>
+  </g>
+  <rect x="150" y="298" width="14" height="14" rx="3" class="bar-u"/><text x="172" y="310" class="ts">原始消息的执行</text>
+  <rect x="290" y="298" width="14" height="14" rx="3" class="bar-red"/><text x="312" y="310" class="ts">对账重派产生的副本的执行（行已经是 succeeded，仍然执行）</text>
+</svg>
+<figcaption><b>图 5-1 实验 X2 的时间线</b>（按实验参数还原：并发 1，每次执行 0.8 秒；回拨 <code>updated_at</code> 模拟“发布已超过 90 秒”）。红色虚线是对账时刻：此时 r1 正在执行（backend 状态 STARTED）、r2–r6 在队列里排队（PENDING），对账把 6 行都判为“无终态”并重新发布。最终每行执行 2 次，共 12 次——而队列与 Redis 状态自始至终没有丢失任何东西。</figcaption>
+</figure>
+
+<h3>5.2 饿死是怎么发生的（X1 / X1b）</h3>
+<figure class="fig" id="fig-5-2">
+<svg viewBox="0 0 1100 406" role="img" aria-label="实验 X1：认领窗口与饿死">
+  <text x="30" y="34" class="tt">pending 行按 created_at 排序</text>
+  <rect x="30" y="48" width="520" height="40" rx="6" class="bar-red"/>
+  <text x="290" y="73" text-anchor="middle" style="fill:#fff;font-size:13px;font-weight:600">毒行 × 100（带 vpc 约束，创建更早）</text>
+  <rect x="550" y="48" width="260" height="40" rx="6" class="bar-grn"/>
+  <text x="680" y="73" text-anchor="middle" style="fill:#fff;font-size:13px;font-weight:600">正常行 × 20</text>
+  <path d="M30,104 v10 h520 v-10" class="pl" stroke="#b8103c" stroke-width="2" fill="none"/>
+  <text x="290" y="134" text-anchor="middle" class="tr">ClaimPending：ORDER BY created_at ASC LIMIT 100 —— 每一轮都只认领到这一段</text>
+
+  <rect x="30" y="160" width="230" height="52" rx="9" class="box"/>
+  <text x="145" y="182" text-anchor="middle" class="t" style="font-weight:600">认领</text><text x="145" y="201" text-anchor="middle" class="ts">pending → dispatching</text>
+  <line x1="260" y1="186" x2="296" y2="186" class="ln"/>
+  <rect x="298" y="160" width="290" height="52" rx="9" class="box-r"/>
+  <text x="443" y="182" text-anchor="middle" class="t" style="font-weight:600">发布失败</text><text x="443" y="201" text-anchor="middle" class="ts">dispatch: no matching execution node</text>
+  <line x1="588" y1="186" x2="624" y2="186" class="ln"/>
+  <rect x="626" y="160" width="250" height="52" rx="9" class="box"/>
+  <text x="751" y="182" text-anchor="middle" class="t" style="font-weight:600">Requeue</text><text x="751" y="201" text-anchor="middle" class="ts">回到 pending，created_at 不变</text>
+  <path d="M751,212 V244 H145 V214" class="ln-r"/>
+  <text x="448" y="262" text-anchor="middle" class="tr">每 200 毫秒重复一轮，永远回到队首</text>
+
+  <text x="30" y="304" class="tt">8 秒内正常行被执行的数量（共 20 行）</text>
+  <text x="268" y="330" text-anchor="end" class="ts">毒行 100（同资源）</text>
+  <rect x="276" y="315" width="2" height="20" class="bar-e"/><text x="286" y="330" class="t">0</text>
+  <text x="268" y="360" text-anchor="end" class="ts">毒行 100（另一资源）</text>
+  <rect x="276" y="345" width="2" height="20" class="bar-e"/><text x="286" y="360" class="t">0</text>
+  <text x="268" y="390" text-anchor="end" class="ts">毒行 99（对照组）</text>
+  <rect x="276" y="375" width="600" height="20" rx="4" class="bar-grn"/><text x="886" y="390" class="t">20</text>
+</svg>
+<figcaption><b>图 5-2 实验 X1 的认领窗口。</b>最老的 100 行 pending 永远是那 100 行毒行，它们被认领、发布失败、回到 pending，<code>created_at</code> 不变，下一轮仍然排在最前。只要毒行数量达到一批（100 行），其后所有资源的新行都得不到执行；差一行（99 行）时每轮就能放行 1 行，所以对照组 20 行全部执行完。</figcaption>
+</figure>
+
+<h3>5.3 消息是怎么被扣留的（X6）</h3>
+<figure class="fig" id="fig-5-3">
+<svg viewBox="0 0 1100 360" role="img" aria-label="实验 X6：孤儿接收协程扣留消息">
+  <rect x="24" y="30" width="190" height="150" rx="10" class="box-y"/>
+  <text x="119" y="52" text-anchor="middle" class="tt">Redis list</text>
+  <text x="119" y="76" text-anchor="middle" class="tr">① 毒消息（非法 JSON）</text>
+  <text x="119" y="96" text-anchor="middle" class="ts">② 合法消息 × 20</text>
+  <text x="119" y="126" text-anchor="middle" class="ts">并发度 10</text>
+  <text x="119" y="146" text-anchor="middle" class="ts">worker 启动后依次入队</text>
+
+  <line x1="214" y1="76" x2="318" y2="76" class="ln"/>
+  <rect x="320" y="30" width="330" height="100" rx="10" class="box-r"/>
+  <text x="485" y="52" text-anchor="middle" class="tt">接收协程 R1（成为孤儿）</text>
+  <text x="485" y="74" text-anchor="middle" class="ts">弹出毒消息 → consumeOne 报错 → consume 返回</text>
+  <text x="485" y="94" text-anchor="middle" class="ts">但 R1 没有被通知退出，继续 BLPOP</text>
+  <text x="485" y="116" text-anchor="middle" class="tr">塞满旧 channel（10 条）+ 手中 1 条 = 扣留 11 条</text>
+
+  <line x1="214" y1="150" x2="318" y2="150" class="ln"/>
+  <rect x="320" y="150" width="330" height="70" rx="10" class="box-g"/>
+  <text x="485" y="174" text-anchor="middle" class="tt">接收协程 R2（重新 StartConsuming）</text>
+  <text x="485" y="197" text-anchor="middle" class="ts">正常消费 → 处理 9 条</text>
+
+  <line x1="650" y1="80" x2="700" y2="80" class="ln-r"/>
+  <rect x="702" y="30" width="374" height="100" rx="10" class="box-n"/>
+  <text x="889" y="52" text-anchor="middle" class="tt">Shutdown（停机）</text>
+  <text x="889" y="76" text-anchor="middle" class="ts">stopChan 关闭 → R1 退出，</text>
+  <text x="889" y="96" text-anchor="middle" class="ts">手中与缓冲的消息直接丢弃</text>
+  <text x="889" y="118" text-anchor="middle" class="tr">（queue/broker.go:250-256）</text>
+
+  <text x="24" y="268" class="tt">20 条合法消息的去向</text>
+  <rect x="24" y="282" width="522" height="34" rx="6" class="bar-grn"/><text x="285" y="304" text-anchor="middle" style="fill:#fff;font-weight:600">处理 9 条</text>
+  <rect x="546" y="282" width="638" height="34" rx="6" class="bar-red"/><text x="865" y="304" text-anchor="middle" style="fill:#fff;font-weight:600">被扣留并丢失 11 条（停机后 Redis 中剩余 0 条）</text>
+  <text x="24" y="348" class="ts">每再来一条毒消息，协程数约 +2（接收协程 + 延迟轮询协程），实测增量 [2 2 2 4 4]。</text>
+</svg>
+<figcaption><b>图 5-3 实验 X6 的消息去向。</b><code>consume</code> 遇到错误直接返回，由 worker 循环重新 <code>StartConsuming</code>；旧接收协程却继续从同一个队列取消息，送进一个再没人读的 channel。同样的路径也会被 <code>Process</code> 内任何一次 Redis 调用失败触发——不只是毒消息。</figcaption>
+</figure>
+
+<h2 id="s6"><span class="no">6</span>测试与可观测性</h2>
+
+<h3>6.1 覆盖率</h3>
+<p>下图是“单测 + 集成场景”合并后的语句覆盖率（<code>go test -tags=integration -coverpkg=./...</code>）。深色是单测覆盖的部分，浅色是集成场景补充覆盖的部分。</p>
+<figure class="fig" id="fig-6-1">
+<svg viewBox="0 0 900 524" role="img" aria-label="各包语句覆盖率">
+  <text x="24" y="26" class="tt">语句覆盖率（括号内为语句数）</text>
+  <g class="bar-e">
+    <rect x="250" y="40" width="520" height="18" rx="3"/><rect x="250" y="70" width="520" height="18" rx="3"/><rect x="250" y="100" width="520" height="18" rx="3"/><rect x="250" y="130" width="520" height="18" rx="3"/><rect x="250" y="160" width="520" height="18" rx="3"/><rect x="250" y="190" width="520" height="18" rx="3"/><rect x="250" y="220" width="520" height="18" rx="3"/><rect x="250" y="250" width="520" height="18" rx="3"/><rect x="250" y="280" width="520" height="18" rx="3"/><rect x="250" y="310" width="520" height="18" rx="3"/><rect x="250" y="340" width="520" height="18" rx="3"/><rect x="250" y="370" width="520" height="18" rx="3"/><rect x="250" y="400" width="520" height="18" rx="3"/><rect x="250" y="430" width="520" height="18" rx="3"/>
+  </g>
+  <g class="bar-u">
+    <rect x="250" y="40" width="520" height="18" rx="3"/><rect x="250" y="70" width="520" height="18" rx="3"/><rect x="250" y="100" width="448.8" height="18" rx="3"/><rect x="250" y="130" width="484.6" height="18" rx="3"/><rect x="250" y="160" width="484.6" height="18" rx="3"/><rect x="250" y="190" width="482.6" height="18" rx="3"/><rect x="250" y="220" width="54.1" height="18" rx="3"/><rect x="250" y="250" width="403.5" height="18" rx="3"/><rect x="250" y="280" width="36.9" height="18" rx="3"/>
+  </g>
+  <g class="bar-i">
+    <rect x="698.8" y="100" width="42.1" height="18" rx="3"/><rect x="304.1" y="220" width="370.8" height="18" rx="3"/><rect x="653.5" y="250" width="20.8" height="18" rx="3"/><rect x="286.9" y="280" width="349.0" height="18" rx="3"/><rect x="250" y="310" width="351.5" height="18" rx="3"/><rect x="250" y="340" width="319.8" height="18" rx="3"/><rect x="250" y="370" width="210.1" height="18" rx="3"/>
+  </g>
+  <g class="ts" text-anchor="end">
+    <text x="240" y="54">metrics（10）</text><text x="240" y="84">tasks/sayhello（9）</text><text x="240" y="114">dispatch（197）</text><text x="240" y="144">config（59）</text><text x="240" y="174">cmd/mock-dm（103）</text><text x="240" y="204">migrations/format（195）</text><text x="240" y="234">根包 schedule（328）</text><text x="240" y="264">tasks/persistents（147）</text><text x="240" y="294">migrations（155）</text><text x="240" y="324">states（188）</text><text x="240" y="354">api/dm，生成（96）</text><text x="240" y="384">queue（1548）</text><text x="240" y="414">cmd/stateflux（47）</text><text x="240" y="444">cmd/datamigrate（48）</text>
+  </g>
+  <g class="t" style="font-weight:600">
+    <text x="782" y="54">100%</text><text x="782" y="84">100%</text><text x="782" y="114">94.4%</text><text x="782" y="144">93.2%</text><text x="782" y="174">93.2%</text><text x="782" y="204">92.8%</text><text x="782" y="234">81.7%</text><text x="782" y="264">81.6%</text><text x="782" y="294">74.2%</text><text x="782" y="324">67.6%</text><text x="782" y="354">61.5%</text><text x="782" y="384">40.4%</text><text x="782" y="414">0%</text><text x="782" y="444">0%</text>
+  </g>
+  <line x1="250" y1="462" x2="770" y2="462" class="axis"/>
+  <g class="ts" text-anchor="middle"><text x="250" y="480">0%</text><text x="380" y="480">25%</text><text x="510" y="480">50%</text><text x="640" y="480">75%</text><text x="770" y="480">100%</text></g>
+  <rect x="250" y="498" width="14" height="14" rx="3" class="bar-u"/><text x="272" y="510" class="ts">单测覆盖</text>
+  <rect x="350" y="498" width="14" height="14" rx="3" class="bar-i"/><text x="372" y="510" class="ts">集成场景补充</text>
+  <rect x="474" y="498" width="14" height="14" rx="3" class="bar-e"/><text x="496" y="510" class="ts">未覆盖</text>
+</svg>
+<figcaption><b>图 6-1 各包语句覆盖率。</b>全仓合计 56.0%（含约 3.5k 条 ent 生成语句）；手写生产代码合计 59.3%（1,895 / 3,193）。<code>queue</code> 占手写代码的一半，却全靠 examples 的顺利路径间接覆盖到 40.4%；<code>states</code> 的 67.6% 也全部来自集成场景。两个真正的进程入口覆盖为 0。</figcaption>
+</figure>
+
+<h3>6.2 测试清单</h3>
+<table class="tbl">
+<thead><tr><th>包</th><th class="num">测试函数</th><th class="num">单测 → 含集成</th><th>评价</th></tr></thead>
+<tbody>
+<tr><td>dispatch</td><td class="num">9</td><td class="num">86.3% → 94.4%</td><td>节点过滤、选点、标签解析、转发协议都有针对性用例，是全仓最好的部分。</td></tr>
+<tr><td>config</td><td class="num">7</td><td class="num">93.2%</td><td>优先级、未知键、不读环境变量均有覆盖。</td></tr>
+<tr><td>cmd/mock-dm</td><td class="num">7</td><td class="num">93.2%</td><td>含残留 socket 清理等边界。</td></tr>
+<tr><td>migrations（含 format）</td><td class="num">11</td><td class="num">7.1% → 74.2% / 92.8%</td><td>迁移逻辑主要靠 3 个集成用例覆盖。</td></tr>
+<tr><td>tasks/persistents</td><td class="num">6</td><td class="num">77.6% → 81.6%</td><td>幂等、重发失败、ID 协议都有覆盖。</td></tr>
+<tr><td>metrics</td><td class="num">3</td><td class="num">100%</td><td>校验契约自身的一致性。</td></tr>
+<tr><td>根包 schedule</td><td class="num">3</td><td class="num">10.4% → 81.7%</td><td>单测只有 3 个；<code>Run</code>、<code>handlers</code>、<code>launchWorkers</code> 全靠冒烟场景。</td></tr>
+<tr><td>tasks</td><td class="num">1</td><td class="num">55.6% → 68.3%</td><td><code>Validate</code> 的互斥约束没有用例。</td></tr>
+<tr><td>examples</td><td class="num">1（5 个场景）</td><td class="num">—</td><td>harness 设计好；场景全是顺利路径，README 自述不验证多节点。</td></tr>
+<tr><td>queue</td><td class="num">0</td><td class="num">0% → 40.4%</td><td>3.6k 行并发代码没有任何测试；fork 时的改动（ctx、slog、锁、关闭流程）没有回归保护。</td></tr>
+<tr><td>states</td><td class="num">0</td><td class="num">0% → 67.6%</td><td>repo 与 Reconciler 没有自己的用例。</td></tr>
+<tr><td>cmd/stateflux、cmd/datamigrate</td><td class="num">0</td><td class="num">0%</td><td>入口未覆盖。</td></tr>
+</tbody>
+</table>
+
+<h3>6.3 可观测性</h3>
+<p>仓库有一份完成度很高的指标契约（<code>metrics/</code>：63 项指标、7 个组件、PromQL 与告警基线），README 也坦率标注了“只有定义，尚未埋点与导出”。问题在于优先级：本报告确认的几个故障在生产上都没有直接信号——</p>
+<ul>
+<li>重复执行（I-02）只能从 “no terminal task state found, requeueing” 这条 <b>Info</b> 日志看出；</li>
+<li>饿死（I-03）只有每行每轮一条 “failed to dispatch task” 的 error 日志，没有指标；</li>
+<li>消息扣留（I-04）只有一条 “broker failed” 的告警，没有任何日志指向被扣留的消息；</li>
+<li>停机截断（I-05）在日志里反而先打印 “waiting for running tasks to finish”，最后打印 “shutdown complete”。</li>
+</ul>
+<p>契约里其实已经预留了对应的指标（<code>stateflux_reconcile_rows_timed_out_total</code>、<code>stateflux_publish_rows_requeued_total</code>、<code>stateflux_queue_pending_messages</code>），先把这几项埋上，成本不高。链路追踪方面，queue 里保留了 OpenTracing 集成，但全局 tracer 从未设置，实际是 no-op；opentracing 本身也已废弃，建议直接换 OpenTelemetry 或删除。</p>
+
+<h2 id="s7"><span class="no">7</span>文档一致性</h2>
+<p>文档总体质量高，以下是逐条对照发现的 10 处不一致。</p>
+<table class="tbl">
+<thead><tr><th style="width:36px">#</th><th style="width:190px">位置</th><th>文档表述</th><th>实际情况</th><th style="width:56px">关联</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>DESIGN.md:291</code>（D3）</td><td>重派仅在 Redis 状态丢失（崩溃）后发生</td><td>排队中、执行中、重试中、查询出错都会重派</td><td>I-02</td></tr>
+<tr><td>2</td><td><code>DESIGN.md:139-157</code>（§3.2）</td><td>对账：有终态 → 落表；无记录 → 回 pending</td><td>没有提及 PENDING / STARTED / RETRY 也回 pending</td><td>I-02</td></tr>
+<tr><td>3</td><td><code>DESIGN.md:308</code>（D8）</td><td>失败终态由对账收敛，延迟 ≈ 对账间隔</td><td>延迟 ≥ <code>max(timeout_ms, 30s) + 30s</code>，默认 90 秒起</td><td>—</td></tr>
+<tr><td>4</td><td><code>DESIGN.md:251-253</code>（§3.7）</td><td>用脱离取消的 ctx，停机不丢最后一次成功回写</td><td>停机不等待在途 handler，进程已退出</td><td>I-05</td></tr>
+<tr><td>5</td><td><code>DESIGN.md:332</code>（D14）</td><td>“types 空 = 全部类型”是 pending 行的唯一出口</td><td>参数早已更名为 <code>resources</code></td><td>—</td></tr>
+<tr><td>6</td><td><code>DESIGN.md:189</code></td><td><code>New(server, ci *cluster.ClusterInfo)</code></td><td>实际签名是 <code>New(server, dmAddress, serviceKey)</code></td><td>—</td></tr>
+<tr><td>7</td><td><code>DESIGN.md:247-248</code></td><td>Config 含 RedisAddrs / Repo / DMAddress / ReconcileInterval</td><td>还有 <code>RedisDB</code>、<code>DMServiceKey</code></td><td>—</td></tr>
+<tr><td>8</td><td><code>README.md:106</code>、<code>Makefile:41</code></td><td>ent 随仓库提交，克隆后无需生成即可构建</td><td>未入库，干净检出无法构建</td><td>I-01</td></tr>
+<tr><td>9</td><td><code>examples/README.md</code> 场景清单</td><td>4 个场景</td><td><code>main_test.go</code> 实际有 5 个（缺 forward）</td><td>—</td></tr>
+<tr><td>10</td><td><code>queue/README.md:33</code></td><td><code>&amp;machinery.RedisConfig</code></td><td>包名是 <code>queue</code>，示例无法编译</td><td>I-20</td></tr>
+</tbody>
+</table>
+<p class="small muted">前 4 条不是笔误，而是文档承诺的语义与实现不同——建议按文档的语义修实现，修完再回过头更新这几句。</p>
+
+<h2 id="s8"><span class="no">8</span>改进路线图</h2>
+<p>按“先让仓库可信、再止住数据问题、最后补语义”的顺序排列。</p>
+<div class="roadmap">
+<div class="phase" style="border-top:4px solid var(--p0)">
+<h4>立即</h4><div class="when">本周 · 交付护栏</div>
+<ol>
+<li>提交 <code>states/ent</code>，修正 <code>.gitignore</code>（I-01）</li>
+<li>加最小 CI：干净检出 build + vet + test（I-16）</li>
+<li>落表处拦截带 vpc / label 约束的行，先堵住毒行最现实的来源（I-07）</li>
+</ol>
+</div>
+<div class="phase" style="border-top:4px solid var(--p1)">
+<h4>短期</h4><div class="when">1–2 周 · 止住重复与丢失</div>
+<ol start="4">
+<li>对账：backend 查询出错跳过本轮；PENDING / STARTED 不重排（I-02）</li>
+<li>认领按 <code>updated_at</code>，加重派计数 / 退避 / 死信（I-03）</li>
+<li>执行前查终态 + 原子认领做去重（I-10）</li>
+<li>queue 出错时回收已弹出的消息，修协程泄漏（I-04）</li>
+<li>Shutdown 等待在途任务；统一信号处理（I-05、I-15）</li>
+<li>选点优先级与 <code>claimed_node</code> 回写（I-06）</li>
+</ol>
+</div>
+<div class="phase" style="border-top:4px solid var(--p2)">
+<h4>中期</h4><div class="when">1–2 月 · 补全语义</div>
+<ol start="10">
+<li>引入 running 状态与租约；handler 带 ctx 和超时（I-02、I-11）</li>
+<li>重试预算落行并递减；转发侧按 spec 取预算（I-08、I-09）</li>
+<li>dm 节点属性映射（vpcs / labels）（I-07）</li>
+<li>埋点 P0 指标并暴露 <code>/metrics</code>（I-17）</li>
+<li>终态行归档；Ledger 去留（I-12）</li>
+<li>把负向与多节点场景转成回归测试（I-18）</li>
+</ol>
+</div>
+<div class="phase" style="border-top:4px solid var(--p3)">
+<h4>长期</h4><div class="when">按需 · 结构性调整</div>
+<ol start="16">
+<li>转发链路的取舍：直接落表或 gRPC 提交接口（I-14，G1）</li>
+<li>带确认的消费模型（Streams 或 BLMOVE）（I-04）</li>
+<li>任务运行期配置；key 命名空间统一（I-22、I-23）</li>
+<li>死字段清理；文档同步（I-19、I-21）</li>
+</ol>
+</div>
+</div>
+
+<div class="callout info">
+<b>如果只能做三件事：</b>① 提交 <code>states/ent</code> 并加上 CI——否则其它修复都无法可靠地交付；② 让对账不再把排队 / 执行中的任务当作丢失，并在执行前检查行是否已终态——这两处改动很小，却能消掉重复执行的大部分；③ 认领顺序改按 <code>updated_at</code> 并给不可路由的行一个出口——避免整个调度器被 100 行毒行静默卡死。
+</div>
+
+<h2 id="s9"><span class="no">9</span>附录</h2>
+
+<h3>9.1 审阅方法</h3>
+<ol>
+<li><b>代码走查。</b>通读入库的全部 60 个 Go 文件（约 1.2 万行），以及本地未入库的 ent schema；文档精读 README、DESIGN.md、examples / metrics / queue 的 README 与业务表示例，metrics 的 5 份组件文档按需查阅。</li>
+<li><b>基线验证。</b><code>go build ./...</code>、<code>go vet -tags=integration ./...</code>、<code>go test -cover ./...</code>、<code>go test -tags=integration -coverpkg=./... ./...</code>，全部通过。</li>
+<li><b>干净检出。</b>用 <code>git archive HEAD</code> 导出后构建，验证仓库的可交付性。</li>
+<li><b>复现实验。</b>对走查中推断的每个缺陷，在独立的临时模块里写用例验证；只把跑出来的结果写进报告，推断而未实测的结论在文中单独标明。</li>
+<li><b>文档对照。</b>把 DESIGN.md 的决策记录逐条与代码比对。</li>
+</ol>
+
+<h3>9.2 范围与局限</h3>
+<ul>
+<li>没有用 <code>-race</code> 运行测试；I-24 中的数据竞争是按代码写法判断的。</li>
+<li>多节点行为只验证了“3 节点节点表下的路由结果”，没有真正起多个进程验证 cron 防重锁、<code>SKIP LOCKED</code> 竞争与跨节点对账。</li>
+<li>“排队 / 执行超过 90 秒会被重派”在生产默认参数下的表现，是通过回拨 <code>updated_at</code> 模拟的，没有真实等待。</li>
+<li>I-02 中的多节点过期快照竞态、I-14 中转发落表前的丢失窗口，是代码走查结论，未实测。</li>
+<li>没有审阅 ent 生成代码本身，也没有验证 Redis Cluster / Sentinel 模式。</li>
+<li>第 1 节的评分是审阅者的主观判断，依据已逐条列出，供读者自行权衡。</li>
+</ul>
+
+<h3>9.3 复现实验源码与运行方式</h3>
+<p>实验在一个独立模块中运行，不修改本仓库。把下面的两个文件放进一个新目录，<code>go.mod</code> 的 <code>replace</code> 指向本仓库路径：</p>
+<pre><code>mkdir stateflux-review &amp;&amp; cd stateflux-review
+cat &gt; go.mod &lt;&lt;'EOF'
+module stateflux-review
+
+go 1.27
+
+require github.com/improvtrace/stateflux v0.0.0
+
+replace github.com/improvtrace/stateflux =&gt; /path/to/stateflux
+EOF
+go mod tidy &amp;&amp; go test -v -timeout 300s .</code></pre>
+<p class="small muted">实验默认使用 Redis DB 14 与数据库 <code>stateflux_review</code>（不存在时自动创建）。X0（干净检出）与 X11（README 示例编译）是手工命令，不在这两个文件里。日志中以 <code>RESULT</code> 开头的行即报告引用的数据。</p>
+
+<details>
+<summary>review_test.go（X1–X8、X10）</summary>
+<pre><code>// Package review 复现实验：验证审阅中推断的若干缺陷是否真实存在。
+// 依赖使用独立的 Redis DB 14 与独立的 PG 库 stateflux_review，不触碰项目默认依赖。
+package review
+
+import (
+	&quot;context&quot;
+	&quot;encoding/json&quot;
+	&quot;errors&quot;
+	&quot;fmt&quot;
+	&quot;net&quot;
+	&quot;os&quot;
+	&quot;path/filepath&quot;
+	&quot;runtime&quot;
+	&quot;strconv&quot;
+	&quot;strings&quot;
+	&quot;sync&quot;
+	&quot;sync/atomic&quot;
+	&quot;testing&quot;
+	&quot;time&quot;
+
+	&quot;github.com/bwmarrin/snowflake&quot;
+	&quot;github.com/redis/go-redis/v9&quot;
+	&quot;google.golang.org/grpc&quot;
+	&quot;google.golang.org/grpc/metadata&quot;
+	&quot;google.golang.org/protobuf/types/known/emptypb&quot;
+
+	schedule &quot;github.com/improvtrace/stateflux&quot;
+	dmpb &quot;github.com/improvtrace/stateflux/api/dm&quot;
+	&quot;github.com/improvtrace/stateflux/dispatch&quot;
+	&quot;github.com/improvtrace/stateflux/examples&quot;
+	&quot;github.com/improvtrace/stateflux/queue&quot;
+	&quot;github.com/improvtrace/stateflux/states&quot;
+	&quot;github.com/improvtrace/stateflux/tasks&quot;
+	&quot;github.com/improvtrace/stateflux/tasks/persistents&quot;
+)
+
+func init() {
+	_ = os.Setenv(&quot;SCHEDULE_STABLE_EXAMPLES_REDIS_DB&quot;, &quot;14&quot;)
+	_ = os.Setenv(&quot;SCHEDULE_STABLE_EXAMPLES_PG_DB&quot;, &quot;stateflux_review&quot;)
+}
+
+var sidNode, _ = snowflake.NewNode(9)
+
+func sid() int64 { return sidNode.Generate().Int64() }
+
+func setup(t *testing.T) *examples.H {
+	t.Helper()
+	h := examples.Setup(t)
+	h.Reset(t)
+	return h
+}
+
+// call 记录一次 handler 执行。
+type call struct {
+	id         int64
+	start, end time.Time
+}
+
+type rec struct {
+	mu    sync.Mutex
+	calls []call
+}
+
+func (r *rec) record(id int64, d time.Duration, ret error) error {
+	start := time.Now()
+	if d &gt; 0 {
+		time.Sleep(d)
+	}
+	r.mu.Lock()
+	r.calls = append(r.calls, call{id: id, start: start, end: time.Now()})
+	r.mu.Unlock()
+	return ret
+}
+
+func (r *rec) count(id int64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.calls {
+		if c.id == id {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *rec) total() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
+func durable(res string, hdl func(string, int64) error, conc int, mut ...func(*tasks.TaskSpec)) *tasks.TaskSpec {
+	s := &amp;tasks.TaskSpec{Resource: res, Enabled: true, Concurrency: conc, Handler: hdl, Durable: true, Timeout: time.Minute}
+	for _, m := range mut {
+		m(s)
+	}
+	return s
+}
+
+func row(res, key string, mut ...func(*states.TaskPersistent)) *states.TaskPersistent {
+	r := (&amp;tasks.TaskSpec{Resource: res, Timeout: time.Minute}).NewRow([]byte(`{}`))
+	r.Id = sid()
+	r.IdempotencyKey = key
+	for _, m := range mut {
+		m(r)
+	}
+	return r
+}
+
+func create(t *testing.T, h *examples.H, r *states.TaskPersistent) int64 {
+	t.Helper()
+	got, err := h.Repo.Create(h.Ctx, r)
+	if err != nil {
+		t.Fatalf(&quot;create row %s: %v&quot;, r.IdempotencyKey, err)
+	}
+	return got.Id
+}
+
+func redisClient(t *testing.T, h *examples.H) redis.UniversalClient {
+	t.Helper()
+	rdb := queue.NewGoRedisClient(&amp;queue.Config{}, h.RedisAddrs, h.RedisDB)
+	t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
+// X1：不可路由的行（带 vpc 约束）堆积到一批（100 行）后，是否饿死后续正常行。
+func TestX1_Starvation(t *testing.T) {
+	for _, poison := range []int{100, 99} {
+		poison := poison
+		t.Run(fmt.Sprintf(&quot;poison_rows=%d&quot;, poison), func(t *testing.T) {
+			h := setup(t)
+			r := &amp;rec{}
+			rt := h.StartRuntime(t, []*tasks.TaskSpec{durable(&quot;rx_starve&quot;, func(_ string, id int64) error { return r.record(id, 0, nil) }, 4)})
+			defer rt.Stop()
+			for i := 0; i &lt; poison; i++ {
+				i := i
+				create(t, h, row(&quot;rx_starve&quot;, fmt.Sprintf(&quot;poison-%d&quot;, i), func(x *states.TaskPersistent) { x.Vpc = &quot;vpc-1&quot; }))
+			}
+			var good []int64
+			for i := 0; i &lt; 20; i++ {
+				good = append(good, create(t, h, row(&quot;rx_starve&quot;, fmt.Sprintf(&quot;good-%d&quot;, i))))
+			}
+			time.Sleep(8 * time.Second)
+			executed, pending := 0, 0
+			for _, id := range good {
+				if r.count(id) &gt; 0 {
+					executed++
+				}
+				if h.GetRow(t, id).Phase == states.TaskPhasePending {
+					pending++
+				}
+			}
+			t.Logf(&quot;RESULT poison=%d executed_good=%d/20 still_pending=%d&quot;, poison, executed, pending)
+		})
+	}
+}
+
+// X2：排队中/执行中的任务被对账重派，导致重复执行。
+func TestX2_DuplicatesWhileQueuedOrRunning(t *testing.T) {
+	h := setup(t)
+	r := &amp;rec{}
+	rt := h.StartRuntime(t, []*tasks.TaskSpec{durable(&quot;rx_slow&quot;, func(_ string, id int64) error { return r.record(id, 800*time.Millisecond, nil) }, 1)})
+	defer rt.Stop()
+	var ids []int64
+	for i := 0; i &lt; 6; i++ {
+		ids = append(ids, create(t, h, row(&quot;rx_slow&quot;, fmt.Sprintf(&quot;x2-%d&quot;, i))))
+	}
+	examples.WaitFor(t, &quot;all dispatched&quot;, 10*time.Second, func() bool {
+		for _, id := range ids {
+			if h.GetRow(t, id).Phase != states.TaskPhaseDispatched {
+				return false
+			}
+		}
+		return true
+	})
+	before := r.total()
+	h.AgeRows(t)
+	// 等副本也执行完：行全部 terminal 时副本仍在队列里，必须等执行次数稳定。
+	examples.WaitFor(t, &quot;duplicates drained&quot;, 60*time.Second, func() bool { return r.total() &gt;= 2*len(ids) })
+	time.Sleep(time.Second)
+	terminalRows := 0
+	for _, id := range ids {
+		if h.GetRow(t, id).Phase == states.TaskPhaseTerminal {
+			terminalRows++
+		}
+	}
+	per := map[int]int{}
+	total, dupRows := 0, 0
+	for i, id := range ids {
+		n := r.count(id)
+		per[i] = n
+		total += n
+		if n &gt; 1 {
+			dupRows++
+		}
+	}
+	hlen := redisClient(t, h).HLen(context.Background(), &quot;schedule_stable:ledger&quot;).Val()
+	t.Logf(&quot;RESULT rows=6 executions_completed_before_age=%d total_executions=%d rows_executed_more_than_once=%d per_row=%v terminal_rows=%d ledger_entries_left=%d&quot;,
+		before, total, dupRows, per, terminalRows, hlen)
+}
+
+// X3：对账重派会重置执行内重试预算，使失败任务的执行次数超过 Retries+1。
+func TestX3_RetryBudgetReset(t *testing.T) {
+	h := setup(t)
+	r := &amp;rec{}
+	rt := h.StartRuntime(t, []*tasks.TaskSpec{durable(&quot;rx_fail&quot;, func(_ string, id int64) error {
+		return r.record(id, 0, errors.New(&quot;injected&quot;))
+	}, 1, func(s *tasks.TaskSpec) { s.Retries = 2 })})
+	defer rt.Stop()
+	id := create(t, h, row(&quot;rx_fail&quot;, &quot;x3-1&quot;))
+	examples.WaitFor(t, &quot;first execution&quot;, 10*time.Second, func() bool { return r.total() &gt;= 1 })
+	h.AgeRows(t)
+	time.Sleep(9 * time.Second)
+	t.Logf(&quot;RESULT retries=2 (budget=3 executions per chain) executions=%d&quot;, r.total())
+	h.AgeRows(t)
+	examples.WaitFor(t, &quot;terminal failed&quot;, 10*time.Second, func() bool {
+		return h.GetRow(t, id).Outcome == states.TaskOutcomeFailed
+	})
+}
+
+// X4：对账把 backend 查询错误等同于「状态丢失」。
+type failingBackend struct {
+	queue.Backend
+	err error
+}
+
+func (b failingBackend) GetState(context.Context, string) (*queue.TaskState, error) {
+	return nil, b.err
+}
+
+type stateBackend struct {
+	queue.Backend
+	state string
+}
+
+func (b stateBackend) GetState(context.Context, string) (*queue.TaskState, error) {
+	return &amp;queue.TaskState{State: b.state}, nil
+}
+
+type countPub struct{ n int }
+
+func (c *countPub) DispatchPending(context.Context, []string) { c.n++ }
+
+func TestX4_BackendStateHandling(t *testing.T) {
+	h := setup(t)
+	cases := []struct {
+		name    string
+		backend queue.Backend
+	}{
+		{&quot;redis_unreachable&quot;, failingBackend{err: errors.New(&quot;dial tcp 127.0.0.1:6379: connection refused&quot;)}},
+		{&quot;state_missing&quot;, failingBackend{err: redis.Nil}},
+		{&quot;state_PENDING&quot;, stateBackend{state: queue.StatePending}},
+		{&quot;state_STARTED&quot;, stateBackend{state: queue.StateStarted}},
+		{&quot;state_RETRY&quot;, stateBackend{state: queue.StateRetry}},
+		{&quot;state_SUCCESS&quot;, stateBackend{state: queue.StateSuccess}},
+		{&quot;state_FAILURE&quot;, stateBackend{state: queue.StateFailure}},
+	}
+	for i, c := range cases {
+		id := h.SeedRow(t, &quot;rx_x4&quot;, []byte(`{}`), fmt.Sprintf(&quot;x4-%d&quot;, i))
+		if _, err := h.Repo.ClaimPending(h.Ctx, &amp;states.TaskPersistentClaim{Resources: []string{&quot;rx_x4&quot;}, Batch: 10, Node: &quot;n1&quot;}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Repo.MarkDispatched(h.Ctx, []int64{id}); err != nil {
+			t.Fatal(err)
+		}
+		h.AgeRows(t)
+		cp := &amp;countPub{}
+		states.NewReconciler(h.Repo, c.backend, h.Ledger, cp, 200*time.Millisecond, 50*time.Millisecond).ReconcileOnce(h.Ctx)
+		got := h.GetRow(t, id)
+		t.Logf(&quot;RESULT backend=%s -&gt; phase=%s outcome=%s&quot;, c.name, got.Phase, got.Outcome)
+	}
+}
+
+// X5：停机是否等待在途 handler。
+func TestX5_ShutdownDoesNotWait(t *testing.T) {
+	h := setup(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var finished atomic.Bool
+	rt := h.StartRuntime(t, []*tasks.TaskSpec{durable(&quot;rx_block&quot;, func(_ string, _ int64) error {
+		started &lt;- struct{}{}
+		&lt;-release
+		finished.Store(true)
+		return nil
+	}, 1)})
+	create(t, h, row(&quot;rx_block&quot;, &quot;x5-1&quot;))
+	select {
+	case &lt;-started:
+	case &lt;-time.After(10 * time.Second):
+		t.Fatal(&quot;handler did not start&quot;)
+	}
+	t0 := time.Now()
+	rt.Stop()
+	elapsed := time.Since(t0)
+	t.Logf(&quot;RESULT stop returned after %s; handler_finished_at_that_moment=%v&quot;, elapsed, finished.Load())
+	close(release)
+	time.Sleep(300 * time.Millisecond)
+	t.Logf(&quot;handler finished after release=%v&quot;, finished.Load())
+}
+
+// X6：一条毒消息（非法 JSON）之后的消息是否被孤儿接收协程扣住，以及协程泄漏。
+func TestX6_PoisonMessageStrands(t *testing.T) {
+	h := examples.Setup(t)
+	h.Reset(t)
+	ctx := context.Background()
+	const qname = &quot;review:x6&quot;
+	qcnf := &amp;queue.Config{DefaultQueue: qname, NoUnixSignals: true}
+	rdb := queue.NewGoRedisClient(qcnf, h.RedisAddrs, h.RedisDB)
+	defer rdb.Close()
+	server, err := queue.NewServer(qcnf, queue.NewRedisBrokerWithClient(qcnf, rdb), queue.NewRedisBackendWithClient(qcnf, rdb), queue.NewRedisLockWithClient(rdb, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var processed atomic.Int64
+	if err := server.RegisterTask(&quot;rx_echo&quot;, func(string) error { processed.Add(1); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 64)
+	go func() {
+		for range errCh {
+		}
+	}() //nolint:revive
+	server.NewCustomQueueWorker(&quot;x6&quot;, 10, qname).LaunchAsync(errCh)
+	time.Sleep(500 * time.Millisecond)
+
+	rdb.RPush(ctx, qname, &quot;this is not a json signature&quot;)
+	const n = 20
+	for i := 0; i &lt; n; i++ {
+		if _, err := server.SendTask(&amp;queue.Signature{UUID: fmt.Sprintf(&quot;task_x6_%d&quot;, i), Name: &quot;rx_echo&quot;, Args: []queue.Arg{{Type: &quot;string&quot;, Value: &quot;p&quot;}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(3 * time.Second)
+	phaseA := processed.Load()
+	g0 := runtime.NumGoroutine()
+	var growth []int
+	for i := 0; i &lt; 5; i++ {
+		rdb.RPush(ctx, qname, &quot;poison again&quot;)
+		time.Sleep(600 * time.Millisecond)
+		growth = append(growth, runtime.NumGoroutine()-g0)
+	}
+	&lt;-server.Shutdown().Done()
+	left := rdb.LLen(ctx, qname).Val()
+	t.Logf(&quot;RESULT valid_messages=%d processed=%d stranded_and_lost=%d left_in_redis_after_shutdown=%d goroutine_growth=%v&quot;,
+		n, phaseA, n-phaseA, left, growth)
+}
+
+type multiDM struct {
+	dmpb.UnimplementedServiceServiceServer
+	n int
+}
+
+func (m *multiDM) ListClusterNodesStatus(ctx context.Context, _ *emptypb.Empty) (*dmpb.ListClusterNodesStatusResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if len(md.Get(&quot;service_key&quot;)) == 0 || md.Get(&quot;service_key&quot;)[0] != &quot;review-key&quot; {
+		return nil, fmt.Errorf(&quot;service_key validation failed&quot;)
+	}
+	resp := &amp;dmpb.ListClusterNodesStatusResponse{NodeId: &quot;node-1&quot;}
+	for i := 1; i &lt;= m.n; i++ {
+		role := &quot;FOLLOWER&quot;
+		if i == 1 {
+			role = &quot;LEADER&quot;
+		}
+		resp.Nodes = append(resp.Nodes, &amp;dmpb.ListClusterNodesStatusResponse_Node{Id: fmt.Sprintf(&quot;node-%d&quot;, i), Role: role, Online: true})
+	}
+	return resp, nil
+}
+
+func startDM(t *testing.T, n int) string {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), &quot;dm.sock&quot;)
+	lis, err := net.Listen(&quot;unix&quot;, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	dmpb.RegisterServiceServiceServer(srv, &amp;multiDM{n: n})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return sock
+}
+
+func sigWith(h queue.Headers, uuid string) *queue.Signature {
+	return &amp;queue.Signature{UUID: uuid, Name: &quot;rx_route&quot;, Args: []queue.Arg{{Type: &quot;string&quot;, Value: &quot;{}&quot;}, {Type: &quot;int64&quot;, Value: 0}}, Headers: h}
+}
+
+// X7：选点优先级与约束匹配。
+func TestX7_Routing(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	qcnf := &amp;queue.Config{DefaultQueue: dispatch.QueueName(&quot;rx_route&quot;, &quot;node-1&quot;), NoUnixSignals: true}
+	rdb := redisClient(t, h)
+	server, err := queue.NewServer(qcnf, queue.NewRedisBrokerWithClient(qcnf, rdb), queue.NewRedisBackendWithClient(qcnf, rdb), queue.NewRedisLockWithClient(rdb, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disp := dispatch.New(server, startDM(t, 3), &quot;review-key&quot;)
+	type tc struct {
+		name string
+		h    queue.Headers
+	}
+	for _, c := range []tc{
+		{&quot;claimed=node-2,target=node-3&quot;, queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeClaimedNode: &quot;node-2&quot;, dispatch.AttributeTargetNode: &quot;node-3&quot;}},
+		{&quot;claimed=node-2,hash_bucket=42&quot;, queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeClaimedNode: &quot;node-2&quot;, dispatch.AttributeHashBucket: &quot;42&quot;}},
+		{&quot;target=node-3&quot;, queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeTargetNode: &quot;node-3&quot;}},
+		{&quot;vpc=vpc-1&quot;, queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeVpcs: &quot;vpc-1&quot;}},
+		{&quot;label zone=a&quot;, queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeLabels: map[string][]string{&quot;zone&quot;: {&quot;a&quot;}}}},
+	} {
+		sig := sigWith(c.h, &quot;task_x7_&quot;+strings.ReplaceAll(c.name, &quot;,&quot;, &quot;_&quot;))
+		_, err := disp.Dispatch(ctx, sig)
+		t.Logf(&quot;RESULT case=%q routing_key=%q err=%v&quot;, c.name, sig.RoutingKey, err)
+	}
+	dist := map[string]int{}
+	for i := 1; i &lt;= 60; i++ {
+		sig := sigWith(queue.Headers{dispatch.AttributeResource: &quot;r&quot;, dispatch.AttributeHashBucket: strconv.Itoa(i)}, fmt.Sprintf(&quot;task_x7_h%d&quot;, i))
+		if _, err := disp.Dispatch(ctx, sig); err != nil {
+			t.Fatal(err)
+		}
+		dist[sig.RoutingKey]++
+	}
+	t.Logf(&quot;RESULT hash spread without claimed (60 buckets): %v&quot;, dist)
+
+	// 经发布通道的完整路径：ClaimPending 写入 claimed_node=发布节点。
+	reg, err := tasks.NewRegistry(durable(&quot;rx_route&quot;, func(string, int64) error { return nil }, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := schedule.NewPublisher(h.Repo, disp, reg, h.Ledger, &quot;node-1&quot;)
+	for i := 1; i &lt;= 12; i++ {
+		i := i
+		create(t, h, row(&quot;rx_route&quot;, fmt.Sprintf(&quot;x7-%d&quot;, i), func(x *states.TaskPersistent) {
+			x.HashBucket = int16(i)
+			if i%2 == 1 {
+				x.Node = &quot;node-3&quot;
+			}
+		}))
+	}
+	pub.DispatchPending(ctx, nil)
+	t.Logf(&quot;RESULT publisher path, 12 rows (6 with user target node-3, 12 distinct hash buckets): node-1=%d node-2=%d node-3=%d&quot;,
+		rdb.LLen(ctx, &quot;queue:rx_route/node-1&quot;).Val(), rdb.LLen(ctx, &quot;queue:rx_route/node-2&quot;).Val(), rdb.LLen(ctx, &quot;queue:rx_route/node-3&quot;).Val())
+
+	for i := 0; i &lt; 100; i++ {
+		create(t, h, row(&quot;rx_route&quot;, fmt.Sprintf(&quot;x7-bulk-%d&quot;, i)))
+	}
+	t0 := time.Now()
+	pub.DispatchPending(ctx, nil)
+	t.Logf(&quot;RESULT serial publish of 100 rows took %s&quot;, time.Since(t0))
+}
+
+type capPub struct{ sig *queue.Signature }
+
+func (c *capPub) Dispatch(_ context.Context, sig *queue.Signature) (*queue.AsyncResult, error) {
+	c.sig = sig
+	return nil, nil
+}
+
+// X8：转发落表是否丢失任务规格的预算，重试次数是否由生产方决定。
+func TestX8_ForwardLosesSpecBudget(t *testing.T) {
+	h := setup(t)
+	cp := &amp;capPub{}
+	f := persistents.New(h.Repo, cp, &quot;node-1&quot;)
+	id := sid()
+	inner, _ := json.Marshal(&amp;queue.Signature{UUID: states.SignatureUUID(id), Name: &quot;rx_biz&quot;,
+		Args:       []queue.Arg{{Type: &quot;string&quot;, Value: &quot;{}&quot;}, {Type: &quot;int64&quot;, Value: id}},
+		Headers:    queue.Headers{dispatch.AttributeResource: &quot;rx_biz&quot;},
+		RetryCount: 7})
+	payload, _ := json.Marshal(dispatch.PersistentForwardPayload{Signature: string(inner)})
+	if err := f.Handle(string(payload), 0); err != nil {
+		t.Fatal(err)
+	}
+	got := h.GetRow(t, id)
+	specRow := (&amp;tasks.TaskSpec{Resource: &quot;rx_biz&quot;, Timeout: 10 * time.Minute, MaxAttempts: 5}).NewRow(nil)
+	t.Logf(&quot;RESULT forwarded row timeout_ms=%d max_attempts=%d; spec-derived row timeout_ms=%d max_attempts=%d; re-published inner RetryCount=%d&quot;,
+		got.TimeoutMs, got.MaxAttempts, specRow.TimeoutMs, specRow.MaxAttempts, cp.sig.RetryCount)
+}
+
+// X10：主键冲突被误报为幂等键命中。
+func TestX10_CreateMisclassifiesPKConflict(t *testing.T) {
+	h := setup(t)
+	id := sid()
+	if _, err := h.Repo.Create(h.Ctx, row(&quot;rx_x10&quot;, &quot;k1&quot;, func(x *states.TaskPersistent) { x.Id = id })); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.Repo.Create(h.Ctx, row(&quot;rx_x10&quot;, &quot;k2&quot;, func(x *states.TaskPersistent) { x.Id = id }))
+	t.Logf(&quot;RESULT duplicate primary key with a different idempotency key: err=%v isErrTaskNotFound=%v&quot;, err, errors.Is(err, states.ErrTaskNotFound))
+}</code></pre>
+</details>
+<details>
+<summary>x1b_test.go（X1b）</summary>
+<pre><code>package review
+
+import (
+	&quot;fmt&quot;
+	&quot;testing&quot;
+	&quot;time&quot;
+
+	&quot;github.com/improvtrace/stateflux/states&quot;
+	&quot;github.com/improvtrace/stateflux/tasks&quot;
+)
+
+// X1b：毒行与正常行分属不同资源时，是否同样被饿死。
+func TestX1b_StarvationAcrossResources(t *testing.T) {
+	h := setup(t)
+	r := &amp;rec{}
+	ok := func(_ string, id int64) error { return r.record(id, 0, nil) }
+	rt := h.StartRuntime(t, []*tasks.TaskSpec{
+		durable(&quot;rx_poison_res&quot;, ok, 4),
+		durable(&quot;rx_good_res&quot;, ok, 4),
+	})
+	defer rt.Stop()
+	for i := 0; i &lt; 100; i++ {
+		i := i
+		create(t, h, row(&quot;rx_poison_res&quot;, fmt.Sprintf(&quot;poison-%d&quot;, i), func(x *states.TaskPersistent) { x.Vpc = &quot;vpc-1&quot; }))
+	}
+	var good []int64
+	for i := 0; i &lt; 20; i++ {
+		good = append(good, create(t, h, row(&quot;rx_good_res&quot;, fmt.Sprintf(&quot;good-%d&quot;, i))))
+	}
+	time.Sleep(8 * time.Second)
+	executed, pending := 0, 0
+	for _, id := range good {
+		if r.count(id) &gt; 0 {
+			executed++
+		}
+		if h.GetRow(t, id).Phase == states.TaskPhasePending {
+			pending++
+		}
+	}
+	t.Logf(&quot;RESULT cross_resource poison_res=100rows good_res=20rows executed_good=%d/20 still_pending=%d&quot;, executed, pending)
+}</code></pre>
+</details>
+
+<h3>9.4 环境</h3>
+<table class="tbl">
+<tbody>
+<tr><th style="width:160px">审阅提交</th><td><code>923ed41</code>（main，与 origin/main 一致），最后提交于 2026-11-28</td></tr>
+<tr><th>工具链</th><td>Go 1.27.0 linux/amd64</td></tr>
+<tr><th>依赖组件</th><td>PostgreSQL 14（<code>postgres:14-alpine</code>）、Redis 7（<code>redis:7-alpine</code>），Docker 容器</td></tr>
+<tr><th>基线结果</th><td>有测试的 10 个包全部通过；集成场景 5 个全部通过（6.8 秒）；<code>go vet</code> 无告警</td></tr>
+</tbody>
+</table>
+
+<h3>9.5 关键文件索引</h3>
+<table class="tbl">
+<thead><tr><th style="width:280px">文件</th><th>报告中关联的内容</th></tr></thead>
+<tbody>
+<tr><td><a href="../.gitignore"><code>.gitignore</code></a></td><td>I-01：<code>ent/</code> 规则</td></tr>
+<tr><td><a href="../entry.go"><code>entry.go</code></a></td><td>Run 生命周期、handlers 包装、NewSpecs（I-05、I-10、I-15、I-22）</td></tr>
+<tr><td><a href="../scheduler.go"><code>scheduler.go</code></a></td><td>Listener、CronScheduler、Publisher 两阶段发布（I-03、I-08）</td></tr>
+<tr><td><a href="../states/reconcile.go"><code>states/reconcile.go</code></a></td><td>对账：timedOut 与 settle（I-02、I-11）</td></tr>
+<tr><td><a href="../states/task_persistent.go"><code>states/task_persistent.go</code></a></td><td>阶段状态机、ClaimPending、Requeue（I-03、I-06、I-21）</td></tr>
+<tr><td><a href="../states/ledger.go"><code>states/ledger.go</code></a></td><td>Ledger（I-12）</td></tr>
+<tr><td><a href="../dispatch/dispatcher.go"><code>dispatch/dispatcher.go</code></a></td><td>matchNodes、pickNode（I-06、I-07）</td></tr>
+<tr><td><a href="../dispatch/nodes.go"><code>dispatch/nodes.go</code></a>、<a href="../dispatch/dm.go"><code>dispatch/dm.go</code></a></td><td>节点表缓存、dm 客户端（I-07、I-13、I-24）</td></tr>
+<tr><td><a href="../queue/broker.go"><code>queue/broker.go</code></a></td><td>RedisBroker 的消费循环（I-04、I-24）</td></tr>
+<tr><td><a href="../queue/machinery.go"><code>queue/machinery.go</code></a></td><td>Worker、Process、Shutdown、信号处理（I-02、I-04、I-05、I-15）</td></tr>
+<tr><td><a href="../tasks/persistents/persistents.go"><code>tasks/persistents/persistents.go</code></a></td><td>持久化转发消费侧（I-09、I-13、I-14）</td></tr>
+<tr><td><a href="DESIGN.md"><code>docs/DESIGN.md</code></a></td><td>设计决策记录（§7 文档对照）</td></tr>
+<tr><td><a href="../metrics/README.md"><code>metrics/README.md</code></a></td><td>指标契约（I-17）</td></tr>
+</tbody>
+</table>
+
+<p class="small muted" style="margin-top:28px">报告由代码走查与可复现的实验生成；所有实验数据来自提交 <code>923ed41</code> 上的实际运行输出。生成日期 2026-12-18。</p>
+
+</main>
+</div>
+</body>
+</html>
