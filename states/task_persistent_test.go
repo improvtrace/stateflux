@@ -1,8 +1,12 @@
 package states
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,6 +204,71 @@ func TestRepoRequeue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhaseTerminal, got.Phase)
 	assert.Equal(t, TaskOutcomeFailed, got.Outcome)
+}
+
+// TestRepoLogsSkippedTransitions 断言阶段不匹配的迁移被幂等忽略并留 debug
+// 日志：pending 行不接受终态 / 重派 / 发布确认，终态行不接受重复的终态回写。
+// 至少一次投递下重复或迟到的回写会走到这里，日志是排查重复执行的线索。
+func TestRepoLogsSkippedTransitions(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := newSQLiteRepo(t)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r, err := repo.Create(ctx, row("echo", ""))
+	require.NoError(t, err)
+
+	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, ""))
+	require.NoError(t, repo.Requeue(ctx, r.Id))
+	require.NoError(t, repo.MarkDispatched(ctx, []int64{r.Id}))
+	got, err := repo.Get(ctx, r.Id)
+	require.NoError(t, err)
+	assert.Equal(t, TaskPhasePending, got.Phase, "pending 行不因阶段不匹配的迁移而改变")
+	assert.Equal(t, TaskOutcomeUnset, got.Outcome)
+
+	claimed, err := repo.Claim(ctx, r.Id, "node-1")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, ""))
+	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "")) // 重复回写
+
+	for _, op := range []string{"mark_terminal", "requeue", "mark_dispatched"} {
+		assert.Contains(t, logs.String(), `msg="states: phase transition skipped" operation=`+op,
+			"操作 %s 被跳过时应留痕", op)
+	}
+	assert.Contains(t, logs.String(), "task_id="+fmt.Sprint(r.Id))
+	assert.Equal(t, 2, strings.Count(logs.String(), "operation=mark_terminal"), "重复回写同样留痕")
+}
+
+// TestPhaseOutcomeString 断言日志与观测标签使用的可读名。
+func TestPhaseOutcomeString(t *testing.T) {
+	assert.Equal(t, "pending", TaskPhasePending.String())
+	assert.Equal(t, "dispatching", TaskPhaseDispatching.String())
+	assert.Equal(t, "dispatched", TaskPhaseDispatched.String())
+	assert.Equal(t, "terminal", TaskPhaseTerminal.String())
+	assert.Equal(t, "unknown", TaskPhase(9).String())
+
+	assert.Equal(t, "unset", TaskOutcomeUnset.String())
+	assert.Equal(t, "succeeded", TaskOutcomeSucceeded.String())
+	assert.Equal(t, "failed", TaskOutcomeFailed.String())
+	assert.Equal(t, "dead", TaskOutcomeDead.String())
+}
+
+// TestRepoCreateIDConflictDistinctKey 断言 ID 冲突而幂等键不同不算幂等命中：
+// 按新键回查不到行，错误上抛，而不是静默返回别人的行。
+func TestRepoCreateIDConflictDistinctKey(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := newSQLiteRepo(t)
+
+	first, err := repo.Create(ctx, row("echo", "k-1"))
+	require.NoError(t, err)
+	again := row("echo", "k-2")
+	again.Id = first.Id
+	_, err = repo.Create(ctx, again)
+	assert.ErrorIs(t, err, ErrTaskNotFound)
 }
 
 func TestRepoInflight(t *testing.T) {

@@ -207,3 +207,107 @@ func TestReconcileNotifiesDispatcherAlways(t *testing.T) {
 	assert.Equal(t, 1, h.pub.calls)
 	assert.Equal(t, [][]string{nil}, h.pub.types, "重派资源集合为空 = 全部启用资源")
 }
+
+// failingRepo 让终态写入或 requeue 失败（其余方法沿用 harness 的真实 repo）：
+// 覆盖对账落终态 / requeue 出错时只记日志与指标、不中断本轮对账的分支。
+type failingRepo struct {
+	TaskPersistentRepo
+	failTerminal bool
+	failRequeue  bool
+}
+
+func (f *failingRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, summary string) error {
+	if f.failTerminal {
+		return errors.New("db down")
+	}
+	return f.TaskPersistentRepo.MarkTerminal(ctx, id, outcome, summary)
+}
+
+func (f *failingRepo) Requeue(ctx context.Context, id int64) error {
+	if f.failRequeue {
+		return errors.New("db down")
+	}
+	return f.TaskPersistentRepo.Requeue(ctx, id)
+}
+
+// selectiveBackend 只对指定 UUID 的状态查询报错，其余交给内层 backend。
+type selectiveBackend struct {
+	queue.Backend
+	failUUID string
+}
+
+func (b *selectiveBackend) GetState(ctx context.Context, uuid string) (*queue.TaskState, error) {
+	if uuid == b.failUUID {
+		return nil, errors.New("redis down")
+	}
+	return b.Backend.GetState(ctx, uuid)
+}
+
+// signalDispatcher 把每次重派通知变成信号（并发安全，供异步循环的测试）。
+type signalDispatcher struct{ notified chan struct{} }
+
+func (s *signalDispatcher) DispatchPending(context.Context, []string) {
+	s.notified <- struct{}{}
+}
+
+// TestReconcileWriteErrorsAreNonFatal 断言终态写入与 requeue 失败都不 panic、
+// 不中断本轮对账：恢复通道照常触发，行停留在原阶段等下一轮再收敛。三条
+// 在途行分别走终态落表、无状态重派、backend 出错重派三条收敛路径。
+func TestReconcileWriteErrorsAreNonFatal(t *testing.T) {
+	h := newRecHarness(t)
+	ctx := context.Background()
+	seed := func(id int64) {
+		h.seedRow(t, id, func(ctx context.Context, id int64) {
+			ok, err := h.repo.Claim(ctx, id, "node-1")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, h.repo.MarkDispatched(ctx, []int64{id}))
+		})
+	}
+	seed(3101) // backend 成功终态
+	require.NoError(t, h.backend.SetStateSuccess(ctx, &queue.Signature{UUID: SignatureUUID(3101)}, nil))
+	seed(3102) // backend 无记录
+	seed(3103) // backend 查询出错
+	backend := &selectiveBackend{Backend: h.backend, failUUID: SignatureUUID(3103)}
+
+	r := NewReconciler(&failingRepo{TaskPersistentRepo: h.repo, failTerminal: true, failRequeue: true},
+		backend, h.ledger, h.pub, time.Second, 50*time.Millisecond)
+	assert.NotPanics(t, func() { r.ReconcileOnce(ctx) })
+	assert.GreaterOrEqual(t, h.pub.calls, 1, "写入失败不阻断恢复通道")
+	for _, id := range []int64{3101, 3102, 3103} {
+		assert.Equal(t, TaskPhaseDispatched, h.get(t, id).Phase, "行 %d 停留在原阶段等下一轮", id)
+	}
+}
+
+// TestReconcilerRunStopsWithContext 断言对账循环首轮立即执行，随后 ctx 取消
+// 即退出并返回取消原因。
+func TestReconcilerRunStopsWithContext(t *testing.T) {
+	h := newRecHarness(t)
+	pub := &signalDispatcher{notified: make(chan struct{}, 16)}
+	r := NewReconciler(h.repo, h.backend, h.ledger, pub, time.Hour, 50*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- r.Run(ctx) }()
+
+	select { // 首轮立即执行，不必等一个 interval
+	case <-pub.notified:
+	case <-time.After(2 * time.Second):
+		t.Fatal("对账循环未在启动时立即执行首轮")
+	}
+	cancel()
+	select {
+	case err := <-errCh:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("对账循环未随 ctx 取消退出")
+	}
+}
+
+// TestNewReconcilerDefaults 断言间隔与宽限的非正值取缺省值。
+func TestNewReconcilerDefaults(t *testing.T) {
+	r := NewReconciler(nil, nil, nil, nil, 0, -time.Second)
+	assert.Equal(t, 30*time.Second, r.interval)
+	assert.Equal(t, 30*time.Second, r.grace)
+}
