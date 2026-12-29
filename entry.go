@@ -328,12 +328,15 @@ type Runtime struct {
 // 新建目录（无依赖的任务直接提供 Spec()，有依赖的经各自构造器注入），并在
 // 此加 import 与一行。wire 无多绑定能力，清单是显式枚举。
 // 当前注册：persistents 持久化转发的消费侧（不生产任务）与 sayhello 演示
-// 任务（@every 30s 问候语，非 Durable 直发）。
+// 任务（@every 30s 问候语，非 Durable 直发）。框架特性测试任务
+// （tasks/example/，源码带 integration 构建标签）仅在 -tags=integration 构建时
+// 经 exampleTasks 追加，默认构建不含。
 func NewSpecs(forwarder *persistents.Forwarder) []*tasks.TaskSpec {
-	return []*tasks.TaskSpec{
+	specs := []*tasks.TaskSpec{
 		persistents.Spec(forwarder),
 		sayhello.Spec(),
 	}
+	return append(specs, exampleTasks()...)
 }
 
 // provideRepo 从组装参数取任务表 repo。

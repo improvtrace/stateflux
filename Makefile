@@ -1,4 +1,4 @@
-.PHONY: help build test integration deps deps-clean vet fmt generate ent wire api migrate clean
+.PHONY: help build build-integration test integration deps deps-clean vet fmt generate ent wire api migrate clean
 
 .DEFAULT_GOAL := help
 
@@ -15,8 +15,14 @@ TEST_FLAGS ?=
 MIGRATION_NAME ?= changes
 
 ##@ 构建
-build: ## 构建 stateflux、datamigrate 与 mock-dm 到 bin/
+build: ## 构建 stateflux、datamigrate 与 mock-dm 到 bin/（默认构建，不含 tasks/example 测试任务）
 	$(GO) build -o $(BIN_DIR)/ ./cmd/datamigrate ./cmd/mock-dm ./cmd/stateflux
+
+# 框架特性测试任务（tasks/example/）的源码带 integration 构建标签，只有带标签
+# 构建才编译并注册它们（README「特性测试任务」）。输出与 make build 同一路径
+# bin/stateflux，后执行的覆盖先执行的；datamigrate 与 mock-dm 与标签无关。
+build-integration: ## 以 -tags=integration 构建 stateflux 到 bin/（追加框架特性测试任务 tasks/example/）
+	$(GO) build -tags=integration -o $(BIN_DIR)/ ./cmd/stateflux
 
 ##@ 日常开发
 help: ## 显示本帮助（裸 make 等价）
