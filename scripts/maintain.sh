@@ -1,17 +1,18 @@
 #!/bin/sh
-# stateflux examples 依赖组件维护脚本：以 Docker 容器形式在本地安装
-# 部署 / 卸载 Redis 与 PostgreSQL，供 examples 场景测试使用。
+# stateflux 本地依赖组件维护脚本：以 Docker 容器形式在本地安装
+# 部署 / 卸载 Redis 与 PostgreSQL，供运行态验证（make verify）与
+# 本地运行服务（含 -tags=integration 构建的框架特性测试任务）使用。
 #
 # 用法:
 #   ./maintain.sh install     # 拉取镜像并启动容器（容器已存在则直接启动）
 #   ./maintain.sh uninstall   # 停止并删除容器（连同数据卷）
 #
-# 端口绑定在 127.0.0.1，与场景默认环境变量一致：
+# 端口绑定在 127.0.0.1，与 config/config.conf.example 的默认地址一致：
 #   Redis       127.0.0.1:6379
 #   PostgreSQL  127.0.0.1:5432（用户/密码 postgres/postgres）
 # 端口已被其他服务占用时（如 apt 安装的原生 redis-server/postgresql），
 # 直接复用该服务、不重复起容器，uninstall 也不会动它。镜像与端口可用
-# 环境变量覆盖，见 README.md。
+# 环境变量覆盖，见 Makefile 的变量说明。
 set -e
 
 REDIS_CONTAINER=schedule-examples-redis
