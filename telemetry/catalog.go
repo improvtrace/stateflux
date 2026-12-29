@@ -92,9 +92,7 @@ const (
 	// 定时触发（CronScheduler / Listener）。
 	CronRegisteredTasks        = Namespace + "_cron_registered_tasks"
 	CronTicksTotal             = Namespace + "_cron_ticks_total"
-	CronLockAcquiredTotal      = Namespace + "_cron_lock_acquired_total"
-	CronLockSkippedTotal       = Namespace + "_cron_lock_skipped_total"
-	CronLockErrorsTotal        = Namespace + "_cron_lock_errors_total"
+	CronEventsIgnoredTotal     = Namespace + "_cron_events_ignored_total"
 	CronEventsEmittedTotal     = Namespace + "_cron_events_emitted_total"
 	CronEventsDroppedTotal     = Namespace + "_cron_events_dropped_total"
 	CronEventHandleSeconds     = Namespace + "_cron_event_handle_seconds"
@@ -178,23 +176,13 @@ var catalog = []Metric{
 	},
 	{
 		Name: CronTicksTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
-		Help:      "Cron ticks fired by the scheduler before the single-node lock check.",
+		Help:      "Cron ticks fired on this node. Every node ticks; only the LEADER handles the resulting event.",
 		Component: ComponentScheduler, Priority: P0,
 	},
 	{
-		Name: CronLockAcquiredTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
-		Help:      "Cron ticks that acquired the single-node lock and emitted an event.",
-		Component: ComponentScheduler, Priority: P0,
-	},
-	{
-		Name: CronLockSkippedTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
-		Help:      "Cron ticks skipped because another node held the single-node lock.",
+		Name: CronEventsIgnoredTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource, LabelReason},
+		Help:      "Cron events ignored because the local node is not the cluster leader (expected on every CANDIDATE and FOLLOWER node).",
 		Component: ComponentScheduler, Priority: P1,
-	},
-	{
-		Name: CronLockErrorsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
-		Help:      "Cron ticks that failed to acquire the single-node lock because of a Redis error.",
-		Component: ComponentScheduler, Priority: P0,
 	},
 	{
 		Name: CronEventsEmittedTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
@@ -208,12 +196,12 @@ var catalog = []Metric{
 	},
 	{
 		Name: CronEventHandleSeconds, Kind: Histogram, Unit: UnitSeconds, Labels: []string{LabelResource, LabelResult},
-		Help:      "Time spent handling one cron event, including batch generation and publishing.",
+		Help:      "Time spent handling one cron event on the leader, including batch generation and publishing.",
 		Component: ComponentScheduler, Priority: P1,
 	},
 	{
 		Name: CronEventErrorsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource, LabelStage},
-		Help:      "Cron event handling failures by stage.",
+		Help:      "Cron event handling failures by stage (role lookup, unregistered resource, factory, dispatch).",
 		Component: ComponentScheduler, Priority: P0,
 	},
 	{

@@ -97,6 +97,37 @@ func TestLocalNodeIDViaFake(t *testing.T) {
 	assert.ErrorContains(t, err, "down")
 }
 
+// TestLocalRole 断言本节点角色查询：三种角色按节点表原样返回，TTL 内命中缓存
+// 不重取；本节点不在表内、节点表刷新失败都返回错误（调用方据此放弃判定）。
+func TestLocalRole(t *testing.T) {
+	ctx := context.Background()
+	d := &fakeDiscoverer{nodes: ClusterNodes{LocalID: "node-2", Nodes: []Node{
+		{Id: "node-1", Role: RoleLeader, Online: true},
+		{Id: "node-2", Role: RoleCandidate, Online: true},
+		{Id: "node-3", Role: RoleFollower, Online: true},
+	}}}
+	disp := New(nil, d)
+
+	for id, want := range map[string]string{
+		"node-1": RoleLeader, "node-2": RoleCandidate, "node-3": RoleFollower,
+	} {
+		role, err := disp.LocalRole(ctx, id)
+		assert.NoError(t, err)
+		assert.Equal(t, want, role)
+	}
+	assert.Equal(t, 1, d.calls, "TTL 内命中缓存")
+
+	_, err := disp.LocalRole(ctx, "node-9")
+	assert.ErrorContains(t, err, "node-9 is not in the cluster node table")
+
+	d.err = errors.New("socket gone")
+	disp.nodes.mu.Lock()
+	disp.nodes.fetched = time.Now().Add(-nodeTableTTL - time.Second)
+	disp.nodes.mu.Unlock()
+	_, err = disp.LocalRole(ctx, "node-2")
+	assert.ErrorContains(t, err, "socket gone")
+}
+
 // TestDispatcherNewViaDiscoverer 断言 New 经发现实现装配后路由可用：全链路
 // 不触达 dm 传输细节。
 func TestDispatcherNewViaDiscoverer(t *testing.T) {

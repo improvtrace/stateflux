@@ -41,8 +41,9 @@ const tickSize = time.Minute
 // 从 0 起），每桶一行。
 const buckets = 8
 
-// node 是 factory 生成表行 ID 的雪花节点（节点号 13 在本示例内独占）。本
-// 任务面向单节点运行，多节点各自起 factory 时须分配不同的节点号。
+// node 是 factory 生成表行 ID 的雪花节点（节点号 13 在本示例内独占）。定时
+// 事件只有 LEADER 处理，同一时刻只有一个节点跑 factory，各任务包之间节点号
+// 互不相同即可。
 var node, _ = snowflake.NewNode(13)
 
 // Payload 是单条任务的参数：哈希桶号与所属 tick。

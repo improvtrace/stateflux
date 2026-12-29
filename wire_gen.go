@@ -33,7 +33,7 @@ func InitializeRuntime(cfg Config, nodeID string) (*Runtime, error) {
 	listener := provideListener()
 	ledger := provideLedger(universalClient)
 	publisher := providePublisher(taskPersistentRepo, dispatcher, registry, ledger, nodeID)
-	cronScheduler, err := provideCronScheduler(registry, publisher, dispatcher, listener, universalClient, nodeID)
+	cronScheduler, err := provideCronScheduler(registry, publisher, dispatcher, listener, nodeID)
 	if err != nil {
 		return nil, err
 	}

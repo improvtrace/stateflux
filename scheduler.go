@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -145,48 +143,33 @@ func (l *Listener) dispatch(ctx context.Context, h Handler, ev Event) {
 	h.HandleEvent(ctx, ev)
 }
 
-// cronLockTTL 是定时任务 tick 防重锁的 TTL 上限。五段 cron 最小粒度为
-// 1 分钟，30 秒锁不会跨 tick 存活；@every 描述符按周期一半收缩
-// （cronLockTTLFor），使亚分钟周期不被锁节流。
-const cronLockTTL = 30 * time.Second
-
-// cronLockTTLFor 按定时表达式计算防重锁 TTL：五段 cron 取上限 30s；
-// @every 描述符按周期一半收缩，解析失败回退上限。
-func cronLockTTLFor(expr string) time.Duration {
-	if dur, err := time.ParseDuration(strings.TrimPrefix(expr, "@every ")); err == nil && dur > 0 {
-		if half := dur / 2; half < cronLockTTL {
-			return half
-		}
-	}
-	return cronLockTTL
-}
-
 // CronScheduler 定时触发（cron 表达式，含 robfig/cron 的 @every 等描述符）：
 // 内部 cron 到点向 listener 发 CronEvent；HandleEvent 按 Durable 分流——
 // Durable 经 factory 生成批次，由 publisher 落表后立即发布（走正常调度路径），
-// 非 Durable 自组 Signature 经 dispatcher 直发。多节点部署时同一任务每个
-// 节点都会 tick：Durable 靠幂等键去重（正确但浪费），非 Durable 直发会重复
-// 执行——tick 前抢短 TTL Redis 锁保证单节点触发；被锁挡掉的 tick 按「下轮
-// 周期自然覆盖」语义丢弃。
+// 非 Durable 自组 Signature 经 dispatcher 直发。
+//
+// 多节点部署时同一任务每个节点都会 tick、都会发事件，但只有角色为 LEADER 的
+// 节点处理事件（D11）：CANDIDATE / FOLLOWER 收到事件后忽略，不跑 factory、
+// 不直发。角色取自集群节点表（Dispatcher.LocalRole，按缓存 TTL 感知变化）；
+// 角色查不到（本节点不在表内、节点表刷新失败）时丢弃本次 tick。切主瞬间
+// 新旧主可能各触发一拍，Durable 任务由幂等键兜底。
 type CronScheduler struct {
 	cron     *cron.Cron
 	listener *Listener
 	reg      *tasks.Registry
 	pub      *Publisher
 	disp     *dispatch.Dispatcher
-	rdb      redis.UniversalClient
 	node     string
 }
 
 // NewCronScheduler 为 reg.Timed() 中每个任务建 cron 条目。表达式非法即报错。
-func NewCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispatcher, listener *Listener, rdb redis.UniversalClient, node string) (*CronScheduler, error) {
+func NewCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispatcher, listener *Listener, node string) (*CronScheduler, error) {
 	s := &CronScheduler{
 		cron:     cron.New(),
 		listener: listener,
 		reg:      reg,
 		pub:      pub,
 		disp:     disp,
-		rdb:      rdb,
 		node:     node,
 	}
 	for _, ts := range reg.Timed() {
@@ -203,25 +186,12 @@ func NewCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispat
 	return s, nil
 }
 
-// fire 抢锁后发 CronEvent。抢锁失败（他节点已触发）记 debug 后丢弃。
+// fire 在 cron 到点时发 CronEvent。多节点下每个节点都会走到这里，由谁处理
+// 取决于各节点自己的角色（HandleEvent 只在 LEADER 上执行）。
 func (s *CronScheduler) fire(ts *tasks.TaskSpec) {
-	m := telemetry.I()
 	ctx := context.Background()
-	res := metric.WithAttributes(resAttr(ts.Resource))
 	slog.Debug("schedule: cron tick", "resource", ts.Resource, "node", s.node)
-	m.CronTicksTotal.Add(ctx, 1, res)
-	ok, err := s.rdb.SetNX(ctx, "schedule_stable:cron:"+ts.Resource, s.node, cronLockTTLFor(ts.Cron)).Result()
-	if err != nil {
-		m.CronLockErrorsTotal.Add(ctx, 1, res)
-		slog.Error("schedule: failed to acquire cron lock", "resource", ts.Resource, "error", err)
-		return
-	}
-	if !ok {
-		m.CronLockSkippedTotal.Add(ctx, 1, res)
-		slog.Debug("schedule: cron tick skipped, lock held by another node", "resource", ts.Resource)
-		return
-	}
-	m.CronLockAcquiredTotal.Add(ctx, 1, res)
+	telemetry.I().CronTicksTotal.Add(ctx, 1, metric.WithAttributes(resAttr(ts.Resource)))
 	if s.listener.Emit(CronEvent{Resource: ts.Resource}) {
 		slog.Debug("schedule: cron event emitted", "resource", ts.Resource)
 	}
@@ -230,13 +200,31 @@ func (s *CronScheduler) fire(ts *tasks.TaskSpec) {
 // Name 实现 Handler。
 func (s *CronScheduler) Name() string { return "cron" }
 
-// HandleEvent 处理定时事件：非 Durable 直发；Durable 经 factory 生成批次，
+// HandleEvent 处理定时事件：只有本节点角色为 LEADER 才处理，其他角色忽略；
+// LEADER 上按 Durable 分流——非 Durable 直发，Durable 经 factory 生成批次，
 // 由 publisher 落表后发布。
 func (s *CronScheduler) HandleEvent(ctx context.Context, ev Event) {
 	m := telemetry.I()
 	ce, ok := ev.(CronEvent)
 	if !ok {
 		slog.Warn("schedule: unexpected event type", "type", fmt.Sprintf("%T", ev))
+		return
+	}
+	role, err := s.disp.LocalRole(ctx, s.node)
+	if err != nil {
+		// 角色未知就不处理：宁可丢这一拍，也不在身份不明时触发（非 Durable
+		// 直发没有幂等键，重复触发会重复执行）
+		m.CronEventErrorsTotal.Add(ctx, 1,
+			metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelStage, "role")))
+		slog.Warn("schedule: cron event dropped",
+			"resource", ce.Resource, "node", s.node, "reason", "role_unknown", "error", err)
+		return
+	}
+	if role != dispatch.RoleLeader {
+		m.CronEventsIgnoredTotal.Add(ctx, 1,
+			metric.WithAttributes(resAttr(ce.Resource), attribute.String(telemetry.LabelReason, "not_leader")))
+		slog.Debug("schedule: cron event ignored",
+			"resource", ce.Resource, "node", s.node, "role", role)
 		return
 	}
 	start := time.Now()

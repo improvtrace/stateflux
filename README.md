@@ -30,7 +30,7 @@ stateflux/                       # 根包 package schedule：entry（Run + wire 
 │   ├── datamigrate/             # 数据库迁移的独立工具（cobra）
 │   ├── verify/                  # 运行态验证器（integration 标签）：跑特性测试任务并断言，make verify
 │   └── mock-dm/                 # dm 服务的本地桩（cobra）：按节点数自动生成集群节点表
-├── config/                      # 配置：config.go + config.conf.example（ini）
+├── config/                      # 配置：config.go + config.conf.example（ini）+ 三节点集群示例（config.conf.leader / candidate / follower）
 ├── dispatch/                    # 发布器：节点匹配 + 分节点路由 + 持久化转发
 ├── docs/                        # 设计与决策记录（DESIGN.md）、数据流图（data_flow.svg）与业务任务表示例 schema
 ├── internal/testutil/           # 测试替身：miniredis / SQLite 内存库（queue 与 states 的单元测试）
@@ -72,11 +72,31 @@ bin/stateflux --config stateflux.conf     # 再启动服务
 ```
 
 本地没有真实 dm 服务时，用 `mock-dm` 顶替：它复用同一份配置的 `[cluster]` 段（监听
-地址与服务密钥），按 `--nodes` 自动生成集群节点表（`node-1` … `node-N`，首节点
-LEADER、其余 FOLLOWER，全部在线）。`stateflux` 启动时经 `ListClusterNodesStatus`
-获取本节点 ID（响应的 `node_id`，不再由配置指定）：单实例直接用默认的 `node-1`；
-本地模拟多节点时，为每个实例各起一个 `mock-dm`（不同 socket，`--node-id node-K`
-指定该实例的身份），各实例的 `[cluster] address` 指向自己的桩。
+地址与服务密钥），按 `--nodes` 自动生成集群节点表（`node-1` … `node-N`：`node-1`
+LEADER、`node-2` CANDIDATE、其余 FOLLOWER，全部在线）。`stateflux` 启动时经
+`ListClusterNodesStatus` 获取本节点 ID（响应的 `node_id`，不再由配置指定）：单实例
+直接用默认的 `node-1`；本地模拟多节点时，为每个实例各起一个 `mock-dm`（不同
+socket，`--node-id node-K` 指定该实例的身份），各实例的 `[cluster] address` 指向
+自己的桩。
+
+定时事件只有角色为 LEADER 的节点处理（D11）：CANDIDATE 与 FOLLOWER 照常 tick，
+但事件被忽略（debug 日志 `schedule: cron event ignored`），不生成任务；worker 与
+对账在所有节点照常运行。三节点集群可以直接用 `config/` 下的三份示例配置起起来
+——共用同一套 PostgreSQL / Redis，各自的 dm 桩与指标端口：
+
+```sh
+bin/datamigrate --config config/config.conf.leader      # 三个节点共用一个库，迁移一次即可
+bin/mock-dm --config config/config.conf.leader    --nodes 3 --node-id node-1    # LEADER
+bin/mock-dm --config config/config.conf.candidate --nodes 3 --node-id node-2    # CANDIDATE
+bin/mock-dm --config config/config.conf.follower  --nodes 3 --node-id node-3    # FOLLOWER
+bin/stateflux --config config/config.conf.leader         # 再各起一个 stateflux
+bin/stateflux --config config/config.conf.candidate
+bin/stateflux --config config/config.conf.follower
+```
+
+观察点：只有 node-1 的日志出现 `cron batch processed` / `stateless task dispatched`；
+node-2 / node-3 在 debug 日志里是 `cron event ignored`，`/metrics` 上
+`stateflux_cron_events_ignored_total` 随 tick 增长。
 
 配置只来自配置文件（ini）与命令行参数，不读取环境变量；显式给出的参数优先于
 配置文件。完整配置项及说明见 [config/config.conf.example](config/config.conf.example)：
@@ -198,4 +218,5 @@ bin/stateflux --config stateflux.conf           # 启动日志可见各测试任
 `make verify` 会自动运行这些任务并断言各特性生效（见「测试」）；手动运行时
 的观测方法写在各任务包的注释里。Durable 任务的表行会随运行持续写入
 `task_persistents`（无清理机制），长期运行请自行清理。带 factory 的任务在包内
-固定雪花节点号，面向单节点运行；多节点各自生成任务行时须分配不同的节点号。
+固定雪花节点号：定时事件只有 LEADER 处理，同一时刻只有一个节点跑 factory，
+各任务包之间节点号互不相同即可。

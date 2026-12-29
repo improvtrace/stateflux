@@ -406,7 +406,7 @@ func NewQueueConfig(nodeID string) *queue.Config {
 	return &queue.Config{DefaultQueue: dispatch.QueueName(defaultQueueResource, nodeID)}
 }
 
-// NewRedisClient 构造共享 Redis 客户端（队列/水位/账本/定时锁共用）。
+// NewRedisClient 构造共享 Redis 客户端（队列/账本/探活采样共用）。
 func NewRedisClient(cfg Config, qcnf *queue.Config) redis.UniversalClient {
 	return queue.NewGoRedisClient(qcnf, cfg.RedisAddrs, cfg.RedisDB)
 }
@@ -444,8 +444,8 @@ func providePublisher(repo states.TaskPersistentRepo, disp *dispatch.Dispatcher,
 }
 
 // provideCronScheduler 构造定时调度器。
-func provideCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispatcher, listener *Listener, rdb redis.UniversalClient, nodeID string) (*CronScheduler, error) {
-	return NewCronScheduler(reg, pub, disp, listener, rdb, nodeID)
+func provideCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Dispatcher, listener *Listener, nodeID string) (*CronScheduler, error) {
+	return NewCronScheduler(reg, pub, disp, listener, nodeID)
 }
 
 // provideReconciler 构造对账器（backend 从 queue server 取）。

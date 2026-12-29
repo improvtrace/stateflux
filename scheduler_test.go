@@ -114,23 +114,6 @@ func TestDispatchPendingSkipsDisabled(t *testing.T) {
 	assert.Nil(t, capture2.got, "全部禁用时直接返回，不触达 repo")
 }
 
-// TestCronLockTTLFor 断言防重锁 TTL：五段表达式取上限（最小粒度 1 分钟，
-// 不会跨 tick 存活）；@every 按周期一半收缩，一半达到上限即取上限；解析
-// 失败回退上限。
-func TestCronLockTTLFor(t *testing.T) {
-	cases := map[string]time.Duration{
-		"* * * * *":    cronLockTTL,
-		"*/5 * * * *":  cronLockTTL,
-		"@every 20s":   10 * time.Second,
-		"@every 1m":    cronLockTTL,
-		"@every bogus": cronLockTTL,
-		"":             cronLockTTL,
-	}
-	for expr, want := range cases {
-		assert.Equal(t, want, cronLockTTLFor(expr), expr)
-	}
-}
-
 // TestStatelessSignature 断言非 Durable 定时任务的直发 Signature：无表行
 // （taskID=0、UUID 带 stateless_ 前缀），handler 名、固定参数与重试数取自
 // 任务定义，RoutingKey 留空交 dispatch 路由。
@@ -157,11 +140,11 @@ func TestNewCronScheduler(t *testing.T) {
 	logs := captureLogs(t)
 
 	bad := newReg(t, testSpec("bad", func(s *tasks.TaskSpec) { s.Cron = "every 1s" }))
-	_, err := NewCronScheduler(bad, nil, nil, NewListener(1), nil, "node-1")
+	_, err := NewCronScheduler(bad, nil, nil, NewListener(1), "node-1")
 	assert.ErrorContains(t, err, "register cron task bad")
 
 	off := newReg(t, testSpec("off", func(s *tasks.TaskSpec) { s.Enabled = false; s.Cron = "every 1s" }))
-	s, err := NewCronScheduler(off, nil, nil, NewListener(1), nil, "node-1")
+	s, err := NewCronScheduler(off, nil, nil, NewListener(1), "node-1")
 	require.NoError(t, err)
 	assert.Empty(t, s.cron.Entries(), "禁用任务不注册 cron 条目")
 
@@ -169,7 +152,7 @@ func TestNewCronScheduler(t *testing.T) {
 		testSpec("tick", func(s *tasks.TaskSpec) { s.Cron = "@every 30s"; s.Retries = 2 }),
 		testSpec("batch", func(s *tasks.TaskSpec) { s.Cron = "* * * * *"; s.Durable = true; s.Factory = fixedFactory{} }),
 	)
-	s, err = NewCronScheduler(on, nil, nil, NewListener(1), nil, "node-1")
+	s, err = NewCronScheduler(on, nil, nil, NewListener(1), "node-1")
 	require.NoError(t, err)
 	assert.Len(t, s.cron.Entries(), 2)
 	assert.Contains(t, logs(), `msg="schedule: cron task registered" resource=tick cron="@every 30s" durable=false retries=2`)
@@ -177,29 +160,20 @@ func TestNewCronScheduler(t *testing.T) {
 	assert.Equal(t, "cron", s.Name())
 }
 
-// TestCronFireLock 断言 tick 前的防重锁：抢到锁才发事件；锁未过期（他节点
-// 或本节点上一次的 tick 持有）即丢弃；抢锁出错不发事件。
-func TestCronFireLock(t *testing.T) {
-	logs := captureLogs(t)
-	rdb := testutil.Miniredis(t)
+// TestCronFireEmitsEveryTick 断言触发侧不做防重：每次 tick 都发事件，连发两次
+// 得到两个事件。多节点防重在 HandleEvent 的角色门禁，不在 fire。
+func TestCronFireEmitsEveryTick(t *testing.T) {
 	l := NewListener(4)
 	reg := newReg(t, testSpec("tick", func(s *tasks.TaskSpec) { s.Cron = "@every 30s" }))
 	ts, ok := reg.Get("tick")
 	require.True(t, ok)
-	s := &CronScheduler{listener: l, reg: reg, rdb: rdb, node: "node-1"}
+	s := &CronScheduler{listener: l, reg: reg, node: "node-2"}
 
 	s.fire(ts)
-	require.Len(t, l.ch, 1, "抢到锁的 tick 发出事件")
+	s.fire(ts)
+	require.Len(t, l.ch, 2, "每次 tick 都发事件")
 	assert.Equal(t, CronEvent{Resource: "tick"}, <-l.ch)
-
-	s.fire(ts)
-	assert.Empty(t, l.ch, "锁被占用的 tick 被丢弃")
-	assert.Contains(t, logs(), "cron tick skipped, lock held by another node")
-
-	require.NoError(t, rdb.Close())
-	s.fire(ts)
-	assert.Empty(t, l.ch, "抢锁出错时不发事件")
-	assert.Contains(t, logs(), "failed to acquire cron lock")
+	assert.Equal(t, CronEvent{Resource: "tick"}, <-l.ch)
 }
 
 // otherEvent 是 CronEvent 之外的事件类型（封闭集合外的本地测试类型）。
@@ -228,7 +202,7 @@ func TestCronHandleEvent(t *testing.T) {
 		}),
 	)
 	s := &CronScheduler{
-		listener: NewListener(1), reg: reg, disp: rt.disp, rdb: rt.rdb, node: "node-1",
+		listener: NewListener(1), reg: reg, disp: rt.disp, node: "node-1",
 		pub: rt.publisher(repo, reg),
 	}
 
@@ -243,13 +217,98 @@ func TestCronHandleEvent(t *testing.T) {
 	s.HandleEvent(ctx, CronEvent{Resource: "direct"})
 	assert.Empty(t, repo.created, "非 Durable 直发不落表")
 	assert.Contains(t, logs(), `msg="schedule: stateless task dispatched" resource=direct`)
-	assert.Equal(t, 1, disc.calls, "直发经 dispatcher 查一次节点表")
+	assert.Equal(t, 1, disc.calls, "节点表只取一次：角色查询取到后，直发命中缓存")
 
 	s.HandleEvent(ctx, CronEvent{Resource: "batch"})
 	assert.Equal(t, []string{"batch", "batch"}, resourcesOf(repo.created))
 	require.Len(t, repo.claims, 1)
 	assert.Equal(t, []string{"batch"}, repo.claims[0].Resources, "落表后按本批资源的集合认领发布")
 	assert.Contains(t, logs(), `msg="schedule: cron batch processed" resource=batch count=2`)
+}
+
+// countingFactory 记录 Generate 的调用次数，供「非 LEADER 不跑 factory」断言。
+type countingFactory struct{ calls int }
+
+func (f *countingFactory) Generate(context.Context, int) ([]tasks.DispatchableTask, error) {
+	f.calls++
+	return nil, nil
+}
+
+// TestCronHandleEventRoleGate 断言定时事件的角色门禁（D11）：LEADER 照常处理；
+// CANDIDATE 与 FOLLOWER 忽略事件——不跑 factory、不直发；本节点不在节点表内、
+// 发现服务出错时丢弃本次 tick 并告警。
+func TestCronHandleEventRoleGate(t *testing.T) {
+	ctx := context.Background()
+	newScheduler := func(t *testing.T, disc *fakeDiscoverer) (*CronScheduler, *countingFactory, *fakeRepo, *testRuntime) {
+		t.Helper()
+		repo := &fakeRepo{}
+		factory := &countingFactory{}
+		reg := newReg(t,
+			testSpec("direct", func(s *tasks.TaskSpec) { s.Cron = "@every 30s" }),
+			testSpec("batch", func(s *tasks.TaskSpec) {
+				s.Cron, s.Durable, s.Factory = "* * * * *", true, factory
+			}),
+		)
+		rt := newTestRuntime(t, disc)
+		s := &CronScheduler{
+			listener: NewListener(1), reg: reg, disp: rt.disp, node: "node-1",
+			pub: rt.publisher(repo, reg),
+		}
+		return s, factory, repo, rt
+	}
+	directQueueLen := func(t *testing.T, rt *testRuntime) int64 {
+		t.Helper()
+		n, err := rt.rdb.LLen(ctx, dispatch.QueueName("direct", "node-1")).Result()
+		require.NoError(t, err)
+		return n
+	}
+
+	t.Run("LEADER 照常处理", func(t *testing.T) {
+		s, factory, _, rt := newScheduler(t, &fakeDiscoverer{})
+
+		s.HandleEvent(ctx, CronEvent{Resource: "batch"})
+		s.HandleEvent(ctx, CronEvent{Resource: "direct"})
+		assert.Equal(t, 1, factory.calls)
+		assert.Equal(t, int64(1), directQueueLen(t, rt), "直发进入本节点队列")
+	})
+
+	for _, role := range []string{dispatch.RoleCandidate, dispatch.RoleFollower} {
+		t.Run(role, func(t *testing.T) {
+			logs := captureLogs(t)
+			s, factory, repo, rt := newScheduler(t, &fakeDiscoverer{role: role})
+
+			s.HandleEvent(ctx, CronEvent{Resource: "batch"})
+			s.HandleEvent(ctx, CronEvent{Resource: "direct"})
+			assert.Zero(t, factory.calls, "非 LEADER 不跑 factory")
+			assert.Empty(t, repo.created, "非 LEADER 不落表")
+			assert.Zero(t, directQueueLen(t, rt), "非 LEADER 不直发")
+			assert.Contains(t, logs(), `msg="schedule: cron event ignored" resource=direct node=node-1 role=`+role)
+			assert.NotContains(t, logs(), "cron event dropped", "忽略是正常路径，不告警")
+		})
+	}
+
+	t.Run("本节点不在节点表内", func(t *testing.T) {
+		logs := captureLogs(t)
+		s, factory, repo, _ := newScheduler(t, &fakeDiscoverer{omitLocal: true})
+
+		s.HandleEvent(ctx, CronEvent{Resource: "batch"})
+		assert.Zero(t, factory.calls)
+		assert.Empty(t, repo.created)
+		assert.Contains(t, logs(), `msg="schedule: cron event dropped" resource=batch node=node-1 reason=role_unknown`)
+		assert.Contains(t, logs(), "node-1 is not in the cluster node table")
+	})
+
+	t.Run("发现服务出错", func(t *testing.T) {
+		logs := captureLogs(t)
+		s, factory, repo, rt := newScheduler(t, &fakeDiscoverer{err: errors.New("dm down")})
+
+		s.HandleEvent(ctx, CronEvent{Resource: "direct"})
+		assert.Zero(t, factory.calls)
+		assert.Empty(t, repo.created)
+		assert.Zero(t, directQueueLen(t, rt))
+		assert.Contains(t, logs(), `msg="schedule: cron event dropped" resource=direct node=node-1 reason=role_unknown`)
+		assert.Contains(t, logs(), "dm down")
+	})
 }
 
 // TestPublisherDispatch 断言一批 factory 产物的发布：持久化任务落表后按

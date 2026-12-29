@@ -28,6 +28,15 @@ const (
 	AttributeHashBucket = "AttributeHashBucket" // 哈希桶（= task_persistents.hash_bucket）
 )
 
+// 节点角色（dm 服务约定的取值）：主 / 备 / 从。RoleLeader 是两处「只有主节点
+// 做」的判定依据：持久化转发只发布给 leader（persistent.go），定时事件只有
+// LEADER 节点处理（根包 scheduler.go）；CANDIDATE 是备用主，FOLLOWER 是从节点。
+const (
+	RoleLeader    = "LEADER"
+	RoleCandidate = "CANDIDATE"
+	RoleFollower  = "FOLLOWER"
+)
+
 // QueueName 生成分节点任务队列名：queue:<resource>/<node>。发布侧
 // （attachRoutingKey）与消费侧（worker 启动）共用此约定。
 func QueueName(resource, node string) string {
@@ -46,7 +55,7 @@ type Node struct {
 	Id     string              // 节点 ID
 	Name   string              // 节点名称
 	Ip     string              // 节点 IP
-	Role   string              // 节点角色（LEADER/FOLLOWER）
+	Role   string              // 节点角色：RoleLeader / RoleCandidate / RoleFollower
 	Online bool                // 是否在线
 	Vpcs   []string            // 可执行的 vpc 环境，空 = 未声明（不匹配带 vpc 约束的任务）
 	Labels map[string][]string // 节点标签，未声明 = 不匹配带标签约束的任务

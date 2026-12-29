@@ -34,12 +34,13 @@ const Cron = "* * * * *"
 // batchSize 是每批生成的任务行数，也是消费并发（每行一个执行槽）。
 const batchSize = 5
 
-// tickSize 把到点时刻截断为 tick 起点：同一分钟内的重复 tick（如多节点
-// 部署下防重锁未拦住）生成相同的幂等键，落表时命中已有行而不重复执行。
+// tickSize 把到点时刻截断为 tick 起点：同一分钟内的重复 tick（如切主瞬间
+// 新旧主各触发一拍）生成相同的幂等键，落表时命中已有行而不重复执行。
 const tickSize = time.Minute
 
-// node 是 factory 生成表行 ID 的雪花节点（节点号 11 在本示例内独占）。本
-// 任务面向单节点运行，多节点各自起 factory 时须分配不同的节点号。
+// node 是 factory 生成表行 ID 的雪花节点（节点号 11 在本示例内独占）。定时
+// 事件只有 LEADER 处理，同一时刻只有一个节点跑 factory，各任务包之间节点号
+// 互不相同即可。
 var node, _ = snowflake.NewNode(11)
 
 // Payload 是单条任务的参数：批内序号与所属 tick。

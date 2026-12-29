@@ -103,12 +103,13 @@ func dialClient(t *testing.T, address, key string) dmpb.ServiceServiceClient {
 	return dmpb.NewServiceServiceClient(conn)
 }
 
-// TestNodeTable 断言按节点数生成的节点表：ID 依次为 node-N，首节点 LEADER、
-// 其余 FOLLOWER，全部在线；响应携带的 node_id 即本节点 ID。
+// TestNodeTable 断言按节点数生成的节点表：ID 依次为 node-N，node-1 LEADER、
+// node-2 CANDIDATE、其余 FOLLOWER，全部在线；响应携带的 node_id 即本节点 ID。
 func TestNodeTable(t *testing.T) {
 	for _, roles := range [][]string{
 		{"LEADER"},
-		{"LEADER", "FOLLOWER", "FOLLOWER"},
+		{"LEADER", "CANDIDATE"},
+		{"LEADER", "CANDIDATE", "FOLLOWER", "FOLLOWER"},
 	} {
 		table, err := nodeTable(len(roles), "node-1")
 		if !assert.NoError(t, err) {
@@ -153,8 +154,8 @@ func TestPrintNodeTable(t *testing.T) {
 		"mock-dm: node table: 3 node(s)",
 		"ID", "NAME", "ROLE", "ONLINE", "IP", "BUSINESS_IP",
 		"node-1", "LEADER", "127.0.0.1",
-		"node-2  (local)", "FOLLOWER", "127.0.0.2",
-		"node-3", "127.0.0.3",
+		"node-2  (local)", "CANDIDATE", "127.0.0.2",
+		"node-3", "FOLLOWER", "127.0.0.3",
 	} {
 		assert.Contains(t, got, want)
 	}

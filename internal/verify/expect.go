@@ -67,8 +67,6 @@ func Failed(results []Result) int {
 var errorMetrics = []string{
 	telemetry.CronEventErrorsTotal,
 	telemetry.CronEventsDroppedTotal,
-	telemetry.CronLockErrorsTotal,
-	telemetry.CronLockSkippedTotal, // 单节点运行不应出现锁竞争
 	telemetry.ListenerHandlerPanicsTotal,
 	telemetry.PublishErrorsTotal,
 	telemetry.DispatchErrorsTotal,

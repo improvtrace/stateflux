@@ -16,7 +16,7 @@ import (
 )
 
 // TestInstrumentsCoverCatalog 断言 Instruments 的字段与 catalog 一一对应：
-// 字段数量 = 指标数量（63），且每个字段都被构建（非 nil 接口）——防止新增
+// 字段数量 = 指标数量（61），且每个字段都被构建（非 nil 接口）——防止新增
 // 指标只登记 catalog、漏建仪器。
 func TestInstrumentsCoverCatalog(t *testing.T) {
 	catalog := Catalog()
