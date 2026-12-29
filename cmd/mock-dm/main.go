@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -138,9 +139,13 @@ func printNodeTable(out io.Writer, table *dmpb.ListClusterNodesStatusResponse) {
 	_ = tw.Flush()
 }
 
-// listen 在 unix socket 上监听。路径上残留上次进程未清理的 socket 文件（如被
-// 强杀）时：仍有实例在监听则照常报错，否则删掉残留文件后重试。
+// listen 在 unix socket 上监听。父目录不存在时一并创建（示例配置默认
+// /tmp/pam/dm.sock，机器上通常没有该目录）；路径上残留上次进程未清理的
+// socket 文件（如被强杀）时：仍有实例在监听则照常报错，否则删掉残留文件后重试。
 func listen(address string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(address), 0o755); err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", address, err)
+	}
 	lis, err := net.Listen("unix", address)
 	if err == nil {
 		return lis, nil
@@ -150,7 +155,7 @@ func listen(address string) (net.Listener, error) {
 			return net.Listen("unix", address)
 		}
 	}
-	return nil, fmt.Errorf("mock-dm: listen on %s: %w", address, err)
+	return nil, fmt.Errorf("listen on %s: %w", address, err)
 }
 
 // isStaleSocket 判断路径上是否为无人监听的残留 socket 文件：不是 socket（普通

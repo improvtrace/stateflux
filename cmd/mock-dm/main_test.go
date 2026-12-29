@@ -210,8 +210,8 @@ func TestRunRemovesSocketOnExit(t *testing.T) {
 	assert.NoFileExists(t, address)
 }
 
-// TestListen 断言监听对路径上已有文件的处理：只清理无人监听的残留 socket；
-// 仍有实例在监听、或是普通文件时不动它并报错。
+// TestListen 断言监听对路径的处理：父目录缺失时自动创建；只清理无人监听的
+// 残留 socket，仍有实例在监听、或是普通文件时不动它并报错。
 func TestListen(t *testing.T) {
 	t.Run("残留 socket 清理后可监听", func(t *testing.T) {
 		address := sockPath(t)
@@ -254,9 +254,12 @@ func TestListen(t *testing.T) {
 			assert.Equal(t, "keep", string(got))
 		}
 	})
-	t.Run("父目录不存在时报错", func(t *testing.T) {
-		_, err := listen(filepath.Join(t.TempDir(), "absent", "dm.sock"))
-		assert.ErrorIs(t, err, os.ErrNotExist)
+	t.Run("父目录不存在时自动创建", func(t *testing.T) {
+		address := filepath.Join(t.TempDir(), "absent", "dm.sock")
+		lis, err := listen(address)
+		if assert.NoError(t, err) {
+			_ = lis.Close()
+		}
 	})
 }
 
