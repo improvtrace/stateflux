@@ -72,6 +72,7 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 ├── cmd/
 │   ├── stateflux/                # [已实装] 服务入口（cobra）：装配配置、校验数据库就位、运行调度器
 │   ├── datamigrate/              # [已实装] 数据库迁移的独立工具（cobra）：应用 migrations/
+│   ├── verify/                   # [已实装] 运行态验证器（integration 标签，make verify）：跑特性测试任务并断言（D22）
 │   └── mock-dm/                  # [已实装] dm 服务的本地桩（cobra）：按节点数自动生成集群节点表
 ├── config/                       # [已实装] 配置：config.go + config.conf.example（ini）
 ├── api/dm/                       # dm 服务集群节点查询接口的精简 proto 与生成码（dispatch 节点表来源）
@@ -85,7 +86,7 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 ├── wire_gen.go                   # wire 生成物
 ├── scheduler.go                  # [已实装] 事件总线 Listener + CronScheduler + 发布通道 Publisher（两阶段）
 ├── entry.go                      # [已实装] Config + Run（生命周期编排）+ wire 装配集（ProviderSet/Runtime/NewSpecs）
-├── tasks/example/                # 测试任务实例：一目录一实例，实例相互独立（integration 标签，见 tasks/example/README.md）
+├── tasks/example/                # 框架特性测试任务（integration 标签，默认构建不含）：cronbatch / cronstateless / disabled / idempotency / routing / forward，一目录一任务
 ├── docs/
 │   ├── DESIGN.md                 # 本文档：设计与决策记录
 │   └── task_biz_example.md       # 业务任务表示例（task_biz_examples）schema 定义
@@ -103,7 +104,8 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 
 实装于 `tasks/`（核心包）；业务任务由接入方在 `tasks/` 下按目录新增
 （一目录一任务：Resource 常量、Payload、Spec()、Handler、Factory，并按需
-提供 ProviderSet）。
+提供 ProviderSet）。各项调度特性的可运行测试任务见 `tasks/example/`
+（integration 标签，D6）；接入业务任务的最小在库样板是 `tasks/sayhello`。
 `TaskSpec` 关键字段：`Enabled`（是否随服务启用，零值即禁用：不注册 cron、
 不启动 worker、恢复通道冻结其 pending 行，见 D19）、`Retries`（执行内重试，映射
 `Signature.RetryCount`，由
@@ -298,9 +300,20 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
 - **D5 子消息（signature 派生链）可靠性暂不保证**：编排用 queue 原生
   OnSuccess/OnError/ChordCallback，接受其丢失窗口（失败有 error 日志可观测）；
   表内派生机制（callback 列 + 终态同事务派生）后置，需要时再实装。
-- **D6 示例场景：资产巡检 fan-out**（cron 生成批次 + 落表发布 + 并发消费）
-  曾以框架内置业务任务的形式实装，现已移除：框架不内置业务任务，测试任务
-  实例在 `tasks/example/`（integration 标签）内按目录提供相互独立的实例。
+- **D6 框架特性测试任务：tasks/example/ 带 integration 构建标签，默认构建
+  不含**（修订两次：资产巡检 fan-out 曾以框架内置业务任务的形式实装；后
+  改为「测试任务实例 + 共享 harness 的场景测试」；现后者已移除，harness 与
+  go test 场景不再保留）。现为按框架特性设计的测试任务，每项特性一个、
+  相互独立、不涉及具体业务：cronbatch（Durable 定时批次，D13）、
+  cronstateless（非 Durable 直发，D2）、disabled（任务开关，D19）、
+  idempotency（幂等键去重，D11）、routing（散列键随行路由，D16/D17）、forward
+  （持久化转发，D18）。资源名统一带 example_ 前缀，只写日志、不落业务表。
+  源码全部带 `integration` 标签，仅在 `go build -tags=integration`（或
+  `make build-integration`）时由根包 `exampleTasks()` 追加进 NewSpecs
+  （默认构建该函数返回空，`go list ./...` 不含这些包）；测试任务无注入
+  依赖、不带 ProviderSet，是 D12 装配惯例的显式例外。它们是 D22 运行态
+  验证的驱动负载，自身不带 go test。框架不内置真实业务任务，在库样板只
+  保留 sayhello（D19）。
 - **D7 队列划分：资源×节点静态约定**（原 QueueSpec/队列名注册已随
   StateScheduler 移除）。队列名统一由 `dispatch.QueueName(resource, node)`
   生成，发布与消费两侧共用，无独立注册点；消费并发随
@@ -357,7 +370,10 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   解析为 AttributeLabels，解析失败不发布。两点现状：claimed_node 目前由
   ClaimPending 在认领时写入认领它的发布节点，尚未回写 dispatch 选定的
   执行节点；Node.Labels 与 Node.Vpcs 同样待 dm 节点属性扩展后填充，填充前
-  带标签约束的任务不匹配节点（拒绝发布）。
+  带标签约束的任务不匹配节点（拒绝发布）。推论：claimed 是最优先偏好，经
+  认领发布的行（cron 生成的全部行）总是落在认领节点，哈希桶随行携带但
+  不决定目标；哈希选点只对既无 claimed 也无 target 偏好的签名生效（如
+  非 Durable 直发）。
 - **D18 持久化转发：AttributePersistent → persistent_forward（仅 leader）**。
   其他节点只经 Dispatcher 提交持久化签名：带标记的 Signature 不直接投递，
   而是去掉标记后编码进 persistent_forward 的 `{"signature": ...}` 参数，以
@@ -376,7 +392,7 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   任务的 pending 行冻结在表里，重新启用后由恢复通道自然带走（生产方经转发
   提交禁用资源的行只多一次 leader 重发，同样冻结）。bool 无三态，缺省启用
   无法表达，宁可让任务作者显式写 Enabled: true，遗漏即任务不执行（启动日志
-  的 resources/timed_resources 数与集成场景会暴露），不做静默缺省。同时在
+  的 resources/timed_resources 计数会暴露），不做静默缺省。同时在
   NewSpecs 注册内置演示任务 sayhello（@every 30s 问候语，非 Durable 直发，
   一目录一任务的在库样板）——修订 D6 的绝对化表述：框架不内置真实业务任务，
   保留一个最小演示任务。
@@ -393,12 +409,27 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   与依赖探活按固定周期采样（runtime.md §1.1）。
 - **D21 集群节点发现抽象：dispatch.ExtClusterDiscoverer**。dm 服务客户端
   移至 `cluster` 包（`cluster.DM`，实现该接口），dispatch 只依赖接口——
-  节点匹配与路由不感知发现服务的传输与鉴权（测试以内存假实现注入，集成
-  harness 经真实 unix socket + 服务密钥路径）。配置段 `[dm]` 更名
+  节点匹配与路由不感知发现服务的传输与鉴权（测试以内存假实现注入；本地
+  运行经 cmd/mock-dm 桩走真实 unix socket + 服务密钥路径）。配置段 `[dm]` 更名
   `[cluster]`（`config.Load` 对旧段给出定向改名提示），flag 同步为
   `--cluster-address/--cluster-service-key`；本节点 ID 经接口查询
   （`dispatch.LocalNodeID(ctx, d)`），发现客户端由 cmd 构造与关闭，库不
   持有生命周期。
+- **D22 集成层面的验证走运行态，而非 go test**。原 `make integration`
+  （`go test -tags=integration ./migrations/`）已删除：需要真实依赖的验证
+  统一由 `make verify` 承担。`cmd/verify`（带 integration 标签，以导入测试
+  任务的定义）把 stateflux 构建到临时目录，在独立的一次性数据库与 Redis
+  db 上运行，等 N 个整分边界后按三方面断言——指标（tick 数、执行数、无
+  失败、错误类计数器、探活）、日志（停机前无 WARN/ERROR、cron 与 worker
+  注册数、关键埋点）、task_persistents 表行（终态、行数、哈希桶、转发的
+  幂等键）——并承接迁移的检查（不存在的库、错误凭据、新库迁移、幂等）。
+  期望值从任务定义推导（批规模取 FactoryBatch）；各任务特有的语义（幂等只
+  执行一次、禁用、不落表）在验证器的期望表里显式给出，作为独立于实现的
+  对照。纯逻辑（/metrics 解析、期望求值、JSON 日志扫描）在不带标签的
+  internal/verify，单测随 `make test`。取舍：运行态验证是分钟级、依赖本地
+  PostgreSQL / Redis / dm 桩，但它验证的是真实进程的真实表现，且与
+  `make build-integration` 后的手工运行是同一条路径；go test 只保留不需要
+  外部依赖的单元测试。
 
 ### 后续待做（无待决项）
 

@@ -131,12 +131,13 @@ func (d *Dispatcher) attachRoutingKey(ctx context.Context, sig *queue.Signature)
 			resAttrOf(resource), attribute.String(telemetry.LabelReason, "no_candidates")))
 		return fmt.Errorf("dispatch: no matching execution node for %s", resource)
 	}
-	node := pickNode(sig, candidates)
+	node, reason, hashKey := route(sig, candidates)
 	sig.RoutingKey = QueueName(resource, node)
 	m.DispatchRoutedTotal.Add(ctx, 1, metric.WithAttributes(
 		resAttrOf(resource), attribute.String(telemetry.LabelNode, node)))
 	slog.Debug("dispatch: routing key attached",
-		"resource", resource, "node", node, "routing_key", sig.RoutingKey)
+		"resource", resource, "node", node, "routing_key", sig.RoutingKey,
+		"reason", reason, "hash_key", hashKey)
 	return nil
 }
 
@@ -176,28 +177,40 @@ func hasLabels(n Node, labels map[string][]string) bool {
 	return true
 }
 
-// pickNode 从候选节点中选定目标节点，优先级从高到低：
-//   - AttributeClaimedNode：上次选择的节点，仍在候选内即沿用；
-//   - AttributeTargetNode：用户指定的节点，仍在候选内即采用；
-//   - 散列取模：哈希键取 AttributeHashBucket（同桶的任务落到同一节点），
-//     未设置时取 Signature UUID——同一任务重派路由稳定，批次内各任务在
+// pickNode 从候选节点中选定目标节点，规则见 route。
+func pickNode(sig *queue.Signature, candidates []Node) string {
+	node, _, _ := route(sig, candidates)
+	return node
+}
+
+// route 从候选节点中选定目标节点，并给出选点依据供日志诊断。优先级从高到
+// 低：
+//   - AttributeClaimedNode（依据 claimed）：上次选择的节点，仍在候选内即沿用；
+//   - AttributeTargetNode（依据 target）：用户指定的节点，仍在候选内即采用；
+//   - 散列取模（依据 hash）：哈希键取 AttributeHashBucket（同桶的任务落到同一
+//     节点），未设置时取 Signature UUID——同一任务重派路由稳定，批次内各任务在
 //     候选节点间散列。
 //
-// 偏好的节点不在候选内（离线或不满足约束）时顺延到下一级，不拒绝发布。
-func pickNode(sig *queue.Signature, candidates []Node) string {
-	for _, key := range [...]string{AttributeClaimedNode, AttributeTargetNode} {
-		if id := headerString(sig.Headers, key); id != "" &&
+// hashKey 恒为本次的散列键（桶号，未设置时为 UUID）：按偏好选点时它不参与
+// 决策，一并输出便于对照「若按哈希会落到哪」。偏好的节点不在候选内（离线或
+// 不满足约束）时顺延到下一级，不拒绝发布。
+func route(sig *queue.Signature, candidates []Node) (node, reason, hashKey string) {
+	hashKey = headerString(sig.Headers, AttributeHashBucket)
+	if hashKey == "" {
+		hashKey = sig.UUID
+	}
+	for _, pref := range [...]struct{ header, reason string }{
+		{AttributeClaimedNode, "claimed"},
+		{AttributeTargetNode, "target"},
+	} {
+		if id := headerString(sig.Headers, pref.header); id != "" &&
 			slices.ContainsFunc(candidates, func(n Node) bool { return n.Id == id }) {
-			return id
+			return id, pref.reason, hashKey
 		}
 	}
-	key := sig.UUID
-	if bucket := headerString(sig.Headers, AttributeHashBucket); bucket != "" {
-		key = bucket
-	}
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return candidates[h.Sum32()%uint32(len(candidates))].Id
+	_, _ = h.Write([]byte(hashKey))
+	return candidates[h.Sum32()%uint32(len(candidates))].Id, "hash", hashKey
 }
 
 // headerString 取字符串 header。

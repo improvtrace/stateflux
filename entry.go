@@ -88,6 +88,11 @@ func Run(ctx context.Context, cfg Config) error {
 		"resources", len(specs),
 		"timed_resources", len(rt.Registry.Timed()),
 	)
+	// 禁用任务不出现在任何调度日志里（不注册 cron、不启动 worker），单独列出，
+	// 便于排查「任务为什么不执行」
+	if disabled := disabledResources(rt.Registry); len(disabled) > 0 {
+		slog.Debug("schedule: disabled tasks registered but not scheduled", "resources", disabled)
+	}
 
 	if err := rt.Server.RegisterTasks(handlers(ctx, rt.Repo, rt.Registry)); err != nil {
 		return fmt.Errorf("schedule: register handlers: %w", err)
@@ -136,12 +141,14 @@ func Run(ctx context.Context, cfg Config) error {
 
 // sampleQueues 周期采样（runtime.md §1.1：积压与探活按固定周期，不在业务
 // 操作路径上）：队列 LLEN、延迟集合 ZCARD（全局一个 key，queue 标签记集合
-// 名）、PostgreSQL/Redis 探活（失败置 0，不 panic，恢复后自动回 1）。随
-// ctx 取消退出。
+// 名）、PostgreSQL/Redis 探活（失败置 0，不 panic，恢复后自动回 1）。探活
+// 结果只在状态翻转时记日志（见 probeState）。随 ctx 取消退出。
 func sampleQueues(ctx context.Context, rdb redis.UniversalClient, repo states.TaskPersistentRepo, reg *tasks.Registry, node string) {
 	ticker := time.NewTicker(queueSampleInterval)
 	defer ticker.Stop()
 	m := telemetry.I()
+	redisProbe := &probeState{dependency: "redis"}
+	pgProbe := &probeState{dependency: "postgresql"}
 	for {
 		for _, ts := range reg.Enabled() {
 			if n, err := rdb.LLen(ctx, dispatch.QueueName(ts.Resource, node)).Result(); err == nil {
@@ -154,16 +161,9 @@ func sampleQueues(ctx context.Context, rdb redis.UniversalClient, repo states.Ta
 				metric.WithAttributes(attribute.String(telemetry.LabelQueue, delayedTasksKey)))
 		}
 		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		if err := rdb.Ping(pctx).Err(); err == nil {
-			m.RedisUp.Record(ctx, 1)
-		} else {
-			m.RedisUp.Record(ctx, 0)
-		}
-		if _, err := repo.Inflight(pctx, time.Now().Add(-time.Minute), 1); err == nil {
-			m.PostgresUp.Record(ctx, 1)
-		} else {
-			m.PostgresUp.Record(ctx, 0)
-		}
+		redisProbe.sample(ctx, m.RedisUp, rdb.Ping(pctx).Err())
+		_, err := repo.Inflight(pctx, time.Now().Add(-time.Minute), 1)
+		pgProbe.sample(ctx, m.PostgresUp, err)
 		cancel()
 		select {
 		case <-ctx.Done():
@@ -173,11 +173,61 @@ func sampleQueues(ctx context.Context, rdb redis.UniversalClient, repo states.Ta
 	}
 }
 
+// probeState 跟踪一个依赖探活的连续状态，只在翻转时记日志：探活失败每个采样
+// 周期都会重复，逐次记录会刷屏，而逐次的数值已由指标（redis_up /
+// postgres_up）给出。进程启动时依赖必然可用（否则装配即失败），初态视为正常。
+type probeState struct {
+	dependency string
+	up         bool // 最近一次探活是否成功
+	started    bool
+}
+
+// sample 记录一次探活结果到 gauge（成功 1、失败 0），并在状态翻转时记日志。
+func (p *probeState) sample(ctx context.Context, gauge metric.Int64Gauge, err error) {
+	if err == nil {
+		gauge.Record(ctx, 1)
+	} else {
+		gauge.Record(ctx, 0)
+	}
+	p.observe(err == nil, err)
+}
+
+// observe 记录一次探活结果；相对上一次发生翻转时记日志（转失败 Warn、恢复
+// Info），返回是否翻转。
+func (p *probeState) observe(up bool, err error) bool {
+	if !p.started {
+		p.started, p.up = true, true
+	}
+	if up == p.up {
+		return false
+	}
+	p.up = up
+	if up {
+		slog.Info("schedule: dependency probe recovered", "dependency", p.dependency)
+	} else {
+		slog.Warn("schedule: dependency probe failed", "dependency", p.dependency, "error", err)
+	}
+	return true
+}
+
 // resourceNames 返回按字典序排列的资源名，供启动日志稳定输出。
 func resourceNames(specs []*tasks.TaskSpec) []string {
 	names := make([]string, 0, len(specs))
 	for _, spec := range specs {
 		names = append(names, spec.Resource)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// disabledResources 返回已注册但未启用（TaskSpec.Enabled=false）的资源名，
+// 按字典序。
+func disabledResources(reg *tasks.Registry) []string {
+	var names []string
+	for _, spec := range reg.Specs() {
+		if !spec.Enabled {
+			names = append(names, spec.Resource)
+		}
 	}
 	slices.Sort(names)
 	return names
@@ -328,12 +378,15 @@ type Runtime struct {
 // 新建目录（无依赖的任务直接提供 Spec()，有依赖的经各自构造器注入），并在
 // 此加 import 与一行。wire 无多绑定能力，清单是显式枚举。
 // 当前注册：persistents 持久化转发的消费侧（不生产任务）与 sayhello 演示
-// 任务（@every 30s 问候语，非 Durable 直发）。
+// 任务（@every 30s 问候语，非 Durable 直发）。框架特性测试任务
+// （tasks/example/，源码带 integration 构建标签）仅在 -tags=integration 构建时
+// 经 exampleTasks 追加，默认构建不含。
 func NewSpecs(forwarder *persistents.Forwarder) []*tasks.TaskSpec {
-	return []*tasks.TaskSpec{
+	specs := []*tasks.TaskSpec{
 		persistents.Spec(forwarder),
 		sayhello.Spec(),
 	}
+	return append(specs, exampleTasks()...)
 }
 
 // provideRepo 从组装参数取任务表 repo。

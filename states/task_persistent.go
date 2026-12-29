@@ -33,6 +33,18 @@ func dbOp(ctx context.Context, operation string, start time.Time, err error) {
 		metric.WithAttributes(attribute.String(telemetry.LabelOperation, operation)))
 }
 
+// logSkipped 记录一次被幂等忽略的阶段迁移：UPDATE 没有命中处于预期阶段的行
+// （已终态、重复或迟到的回写、对账已先行收敛）。接口约定这种情况不算错误，
+// 但至少一次投递下它是重复执行的痕迹，留 debug 日志便于诊断。skipped 是本次
+// 未命中的行数；taskID 为 0 表示批量操作（不针对单行）。
+func logSkipped(ctx context.Context, op string, taskID int64, skipped int) {
+	attrs := []any{"operation", op, "skipped", skipped}
+	if taskID != 0 {
+		attrs = append(attrs, "task_id", taskID)
+	}
+	slog.Debug("states: phase transition skipped", attrs...)
+}
+
 // ErrTaskNotFound 表示任务行不存在（Get）。
 var ErrTaskNotFound = errors.New("states: task not found")
 
@@ -363,13 +375,16 @@ func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) (e
 		return nil
 	}
 	// 只更新 dispatching 行：阶段不匹配（对账已收敛/重复回调）幂等忽略
-	_, err = r.client.TaskPersistent.Update().
+	n, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDIn(ids...),
 			taskpersistent.PhaseEQ(int8(TaskPhaseDispatching)),
 		).
 		SetPhase(int8(TaskPhaseDispatched)).
 		Save(ctx)
+	if skipped := len(ids) - n; err == nil && skipped > 0 {
+		logSkipped(ctx, "mark_dispatched", 0, skipped)
+	}
 	return err
 }
 
@@ -381,7 +396,7 @@ func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome
 	}
 	// dispatching 行也允许落终态（发布成功但未确认即崩溃的行，对账按 backend
 	// 终态收敛）；pending/terminal 行忽略
-	_, err = r.client.TaskPersistent.Update().
+	n, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
@@ -391,19 +406,25 @@ func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome
 		SetErrorSummary(errSummary).
 		SetFinishedAt(time.Now()).
 		Save(ctx)
+	if err == nil && n == 0 {
+		logSkipped(ctx, "mark_terminal", id, 1)
+	}
 	return err
 }
 
 func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64) (err error) {
 	start := time.Now()
 	defer func() { dbOp(ctx, "requeue", start, err) }()
-	_, err = r.client.TaskPersistent.Update().
+	n, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
 		).
 		SetPhase(int8(TaskPhasePending)).
 		Save(ctx)
+	if err == nil && n == 0 {
+		logSkipped(ctx, "requeue", id, 1)
+	}
 	return err
 }
 

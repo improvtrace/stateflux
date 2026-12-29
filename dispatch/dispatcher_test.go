@@ -185,6 +185,43 @@ func TestPickNode(t *testing.T) {
 	})
 }
 
+// TestRoute 断言选点依据与散列键的返回（供路由日志诊断）：按偏好选点时依据
+// 为 claimed / target，散列键仍一并给出；按哈希选点时依据为 hash，键取桶号，
+// 未设置时取 UUID。pickNode 与 route 选定的节点一致。
+func TestRoute(t *testing.T) {
+	candidates := testNodes
+	sig := func(uuid string, headers queue.Headers) *queue.Signature {
+		return &queue.Signature{UUID: uuid, Headers: headers}
+	}
+
+	node, reason, key := route(sig("task_1", queue.Headers{
+		AttributeClaimedNode: "node-3",
+		AttributeTargetNode:  "node-2",
+		AttributeHashBucket:  "7",
+	}), candidates)
+	assert.Equal(t, "node-3", node)
+	assert.Equal(t, "claimed", reason)
+	assert.Equal(t, "7", key, "按偏好选点时仍给出散列键")
+
+	node, reason, key = route(sig("task_1", queue.Headers{
+		AttributeClaimedNode: "node-gone",
+		AttributeTargetNode:  "node-2",
+	}), candidates)
+	assert.Equal(t, "node-2", node)
+	assert.Equal(t, "target", reason)
+	assert.Equal(t, "task_1", key, "未设置桶时散列键取 UUID")
+
+	node, reason, key = route(sig("task_1", queue.Headers{AttributeHashBucket: "42"}), candidates)
+	assert.Equal(t, hashPick("42", candidates), node)
+	assert.Equal(t, "hash", reason)
+	assert.Equal(t, "42", key)
+
+	node, reason, key = route(sig("task_1", nil), candidates)
+	assert.Equal(t, pickNode(sig("task_1", nil), candidates), node)
+	assert.Equal(t, "hash", reason)
+	assert.Equal(t, "task_1", key)
+}
+
 // TestAttachRoutingKey 断言完整路由计算：约束先过滤候选，再在候选内按偏好
 // 或哈希选定，写入 queue:<resource>/<node>。
 func TestAttachRoutingKey(t *testing.T) {

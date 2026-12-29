@@ -385,8 +385,16 @@ func (p *Publisher) Dispatch(ctx context.Context, batch []tasks.DispatchableTask
 			continue
 		}
 		persisted++
-		slog.Debug("schedule: task row persisted",
-			"resource", row.Resource, "task_id", row.Id, "phase", row.Phase)
+		if row.Id != dt.Task.Id {
+			// 幂等键命中已有行：本次生成的表行 ID 被丢弃，是否重派取决于已有行
+			// 所处的阶段（尚未发布的行由随后的 DispatchPending 带走）
+			slog.Debug("schedule: duplicate batch item reuses persisted row",
+				"resource", row.Resource, "task_id", row.Id,
+				"generated_task_id", dt.Task.Id, "phase", row.Phase)
+		} else {
+			slog.Debug("schedule: task row persisted",
+				"resource", row.Resource, "task_id", row.Id, "phase", row.Phase)
+		}
 		if !seen[dt.Task.Resource] {
 			seen[dt.Task.Resource] = true
 			resources = append(resources, dt.Task.Resource)
