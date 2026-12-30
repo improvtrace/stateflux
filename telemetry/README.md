@@ -6,7 +6,7 @@
 装配（`GET /metrics` 端点）同属 `telemetry` 包（catalog.go / instruments.go /
 telemetry.go）。
 
-> 当前状态：**61 个指标已全部埋点并经 otel 导出**。指标名与标签一经发布即
+> 当前状态：**64 个指标已全部埋点并经 otel 导出**。指标名与标签一经发布即
 > 为兼容契约，不得随意重命名。语义变化应新增指标，旧指标标记废弃。
 
 ## 1. 设计原则
@@ -26,7 +26,7 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
                                                         worker 执行 handler
                                                                │
                                                                ▼
-                                                   终态回写 / 对账收敛 / 重派
+                                                   完成事件 / 对账收敛 / 重派
 ```
 
 | 问题 | 指标组 | 文档 |
@@ -115,16 +115,17 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 
 ## 5. 指标全景
 
-全部 61 个指标按组件分组，详细语义、采集点与查询见各组件文档。
+全部 64 个指标按组件分组，详细语义、采集点与查询见各组件文档。
 
 | 组件 | 指标数 | P0 | 文档 |
 |---|---:|---:|---|
-| 定时触发（cron / listener） | 11 | 5 | [scheduler.md](scheduler.md#1-定时触发) |
+| 定时触发（cron / listener） | 9 | 3 | [scheduler.md](scheduler.md#1-定时触发) |
 | 发布通道（publisher） | 8 | 5 | [scheduler.md](scheduler.md#2-发布通道) |
 | 发布器（dispatcher / dm / 节点表） | 12 | 3 | [dispatch.md](dispatch.md) |
 | 对账（reconciler） | 7 | 4 | [state.md](state.md#2-对账) |
-| 执行（handler / worker / queue） | 13 | 6 | [execution.md](execution.md) |
+| 执行（handler / worker / queue） | 12 | 5 | [execution.md](execution.md) |
 | 状态存储（repo / ledger） | 7 | 3 | [state.md](state.md) |
+| 完成事件与控制面（completion） | 4 | 2 | [execution.md](execution.md#3-完成事件与控制面) |
 | 进程与依赖（runtime） | 5 | 3 | [runtime.md](runtime.md) |
 
 ## 6. 暴露与采集
@@ -158,7 +159,9 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 | 发布失败 | `rate(stateflux_publish_errors_total[5m]) > 0` | 落表/认领/路由/确认失败 |
 | 路由无节点 | `rate(stateflux_dispatch_errors_total{reason="no_candidates"}[5m]) > 0` | 节点约束无人满足，任务无法下发 |
 | 执行失败率 | `rate(stateflux_task_executions_total{result="failed"}[5m]) / rate(stateflux_task_executions_total[5m]) > 0.05` | 业务 handler 失败率过高 |
-| 终态回写失败 | `rate(stateflux_task_writeback_errors_total[5m]) > 0` | 成功任务无法落终态，会被对账重派 |
+| 完成事件错误 | `rate(stateflux_completion_event_errors_total[5m]) > 0` | 终态落表通道异常（事件生产/消费/落库失败） |
+| 迟到的旧执行 | `rate(stateflux_completion_events_stale_total[5m]) > 0` | 超时重派后僵尸执行的完成事件被版本校验拒绝（非故障，重派压力的信号） |
+| 控制面缺席或多主 | `sum(stateflux_control_plane_active) != 1` | 恰好一个节点应运行控制面：没有 LEADER 或出现多个 LEADER（dm 表异常） |
 | 在途超时 | `rate(stateflux_reconcile_rows_timed_out_total[5m]) > 0` | 任务卡住或执行预算过小 |
 | 对账错误 | `rate(stateflux_reconcile_errors_total[5m]) > 0` | 数据库或 Redis 异常 |
 | 数据库错误 | `rate(stateflux_db_operations_total{result="error"}[5m]) > 0` | 调度事实源不可用 |

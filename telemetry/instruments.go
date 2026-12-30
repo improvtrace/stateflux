@@ -28,7 +28,7 @@ var (
 	CandidateNodesBuckets = []float64{0, 1, 2, 3, 5, 8, 13, 21}
 )
 
-// Instruments 是全部 63 个指标的埋点句柄，字段名与 catalog.go 的名称常量
+// Instruments 是全部 64 个指标的埋点句柄，字段名与 catalog.go 的名称常量
 // 一一对应。计数/耗时用 Float64（秒为单位的耗时与行数计数浮点即可），瞬时
 // 值用 Int64/Float64 Gauge（otel v1.26+ 的同步 Gauge）。
 type Instruments struct {
@@ -79,7 +79,6 @@ type Instruments struct {
 	// 执行（handler / worker / queue）。
 	TaskExecutionsTotal         metric.Float64Counter
 	TaskExecutionSeconds        metric.Float64Histogram
-	TaskWritebackErrorsTotal    metric.Float64Counter
 	Workers                     metric.Int64Gauge
 	WorkerConcurrency           metric.Int64Gauge
 	WorkerErrorsTotal           metric.Float64Counter
@@ -99,6 +98,12 @@ type Instruments struct {
 	DBOperationsTotal     metric.Float64Counter
 	DBOperationSeconds    metric.Float64Histogram
 	LedgerOperationsTotal metric.Float64Counter
+
+	// 完成事件与控制面（completion 通道 / control plane）。
+	CompletionEventsEmittedTotal metric.Float64Counter
+	CompletionEventErrorsTotal   metric.Float64Counter
+	CompletionEventsStaleTotal   metric.Float64Counter
+	ControlPlaneActive           metric.Int64Gauge
 
 	// 进程与依赖（runtime）。
 	Up               metric.Int64Gauge
@@ -145,11 +150,13 @@ func (is *Instruments) Materialize(ctx context.Context) {
 		is.DispatchNodeTableRefreshesTotal, is.ClusterRequestsTotal, is.ClusterConnectErrorsTotal,
 		is.ReconcileRoundsTotal, is.ReconcileRowsTimedOutTotal, is.ReconcileSettledTotal,
 		is.ReconcileErrorsTotal,
-		is.TaskExecutionsTotal, is.TaskWritebackErrorsTotal, is.WorkerErrorsTotal,
+		is.TaskExecutionsTotal, is.WorkerErrorsTotal,
 		is.QueueMessagesReceivedTotal, is.QueueMessagesProcessedTotal, is.QueueRetriesTotal,
 		is.QueuePanicsTotal, is.QueueBrokerErrorsTotal,
 		is.TaskRowsCreatedTotal, is.TaskRowsClaimedTotal, is.TaskRowsTerminalTotal,
 		is.TaskRowsRequeuedTotal, is.DBOperationsTotal, is.LedgerOperationsTotal,
+		is.CompletionEventsEmittedTotal, is.CompletionEventErrorsTotal,
+		is.CompletionEventsStaleTotal,
 	} {
 		c.Add(ctx, 0)
 	}
@@ -221,7 +228,6 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	// ---- 执行 ----
 	is.TaskExecutionsTotal = c(TaskExecutionsTotal, "Handler executions, by resource and result.", LabelResource, LabelResult)
 	is.TaskExecutionSeconds = h(TaskExecutionSeconds, "Handler execution duration, by resource and result.", DurationBuckets, LabelResource, LabelResult)
-	is.TaskWritebackErrorsTotal = c(TaskWritebackErrorsTotal, "Failures while writing a successful execution back to task_persistents.", LabelResource)
 	is.Workers = gi(Workers, "Workers launched by this process, one per resource and node.", LabelResource, LabelNode)
 	is.WorkerConcurrency = gi(WorkerConcurrency, "Configured consumer concurrency per resource.", LabelResource)
 	is.WorkerErrorsTotal = c(WorkerErrorsTotal, "Workers that exited with an error.", LabelResource)
@@ -241,6 +247,12 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	is.DBOperationsTotal = c(DBOperationsTotal, "task_persistents database operations, by operation and result.", LabelOperation, LabelResult)
 	is.DBOperationSeconds = h(DBOperationSeconds, "task_persistents database operation latency.", DurationBuckets, LabelOperation)
 	is.LedgerOperationsTotal = c(LedgerOperationsTotal, "Redis ledger operations, by operation and result.", LabelOperation, LabelResult)
+
+	// ---- 完成事件与控制面 ----
+	is.CompletionEventsEmittedTotal = c(CompletionEventsEmittedTotal, "Completion events emitted to the completion stream, by outcome.", LabelOutcome)
+	is.CompletionEventErrorsTotal = c(CompletionEventErrorsTotal, "Completion channel failures by stage (encode, emit, decode, handle, ack).", LabelStage)
+	is.CompletionEventsStaleTotal = c(CompletionEventsStaleTotal, "Completion events rejected because they no longer match the row's current execution.", LabelResource)
+	is.ControlPlaneActive = gi(ControlPlaneActive, "1 while this process runs the control plane (reconciliation and completion consumption), 0 otherwise.")
 
 	// ---- 进程与依赖 ----
 	is.Up = gi(Up, "1 when the stateflux process is running.")

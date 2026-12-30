@@ -72,6 +72,7 @@ const (
 	ComponentReconciler = "reconciler"
 	ComponentExecution  = "execution"
 	ComponentState      = "state"
+	ComponentCompletion = "completion"
 	ComponentRuntime    = "runtime"
 )
 
@@ -136,7 +137,6 @@ const (
 	// 执行（handler / worker / queue）。
 	TaskExecutionsTotal         = Namespace + "_task_executions_total"
 	TaskExecutionSeconds        = Namespace + "_task_execution_seconds"
-	TaskWritebackErrorsTotal    = Namespace + "_task_writeback_errors_total"
 	Workers                     = Namespace + "_workers"
 	WorkerConcurrency           = Namespace + "_worker_concurrency"
 	WorkerErrorsTotal           = Namespace + "_worker_errors_total"
@@ -156,6 +156,12 @@ const (
 	DBOperationsTotal     = Namespace + "_db_operations_total"
 	DBOperationSeconds    = Namespace + "_db_operation_seconds"
 	LedgerOperationsTotal = Namespace + "_ledger_operations_total"
+
+	// 完成事件与控制面（completion 通道 / control plane）。
+	CompletionEventsEmittedTotal = Namespace + "_completion_events_emitted_total"
+	CompletionEventErrorsTotal   = Namespace + "_completion_event_errors_total"
+	CompletionEventsStaleTotal   = Namespace + "_completion_events_stale_total"
+	ControlPlaneActive           = Namespace + "_control_plane_active"
 
 	// 进程与依赖（runtime）。
 	Up               = Namespace + "_up"
@@ -368,11 +374,6 @@ var catalog = []Metric{
 		Component: ComponentExecution, Priority: P0,
 	},
 	{
-		Name: TaskWritebackErrorsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
-		Help:      "Failures while writing a successful execution back to task_persistents.",
-		Component: ComponentExecution, Priority: P0,
-	},
-	{
 		Name: Workers, Kind: Gauge, Unit: UnitWorkers, Labels: []string{LabelResource, LabelNode},
 		Help:      "Workers launched by this process, one per resource and node.",
 		Component: ComponentExecution, Priority: P1,
@@ -458,6 +459,28 @@ var catalog = []Metric{
 		Name: LedgerOperationsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelOperation, LabelResult},
 		Help:      "Redis ledger operations, by operation and result.",
 		Component: ComponentState, Priority: P0,
+	},
+
+	// ---- 完成事件与控制面 ----
+	{
+		Name: CompletionEventsEmittedTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelOutcome},
+		Help:      "Completion events emitted to the completion stream, by outcome.",
+		Component: ComponentCompletion, Priority: P1,
+	},
+	{
+		Name: CompletionEventErrorsTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelStage},
+		Help:      "Completion channel failures by stage (encode, emit, decode, handle, ack).",
+		Component: ComponentCompletion, Priority: P0,
+	},
+	{
+		Name: CompletionEventsStaleTotal, Kind: Counter, Unit: UnitCount, Labels: []string{LabelResource},
+		Help:      "Completion events rejected because they no longer match the row's current execution.",
+		Component: ComponentCompletion, Priority: P1,
+	},
+	{
+		Name: ControlPlaneActive, Kind: Gauge, Unit: UnitCount,
+		Help:      "1 while this process runs the control plane (reconciliation and completion consumption), 0 otherwise.",
+		Component: ComponentCompletion, Priority: P0,
 	},
 
 	// ---- 进程与依赖 ----

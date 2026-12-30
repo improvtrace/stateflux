@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,11 +27,15 @@ const (
 	AttributeTargetNode  = "AttributeTargetNode"  // 用户指定的节点，次于 ClaimedNode
 	// 散列键：非空时取代 Signature.UUID 作哈希输入（同桶任务落到同一节点）。
 	AttributeHashBucket = "AttributeHashBucket" // 哈希桶（= task_persistents.hash_bucket）
+	// 执行版本：认领时随签名下发的当前执行序号，完成事件回带；终态写入按
+	// 版本条件更新，迟到的旧版本事件（超时重派后的僵尸执行）被拒绝。
+	AttributeExecVersion = "AttributeExecVersion"
 )
 
-// 节点角色（dm 服务约定的取值）：主 / 备 / 从。RoleLeader 是两处「只有主节点
-// 做」的判定依据：持久化转发只发布给 leader（persistent.go），定时事件只有
-// LEADER 节点处理（根包 scheduler.go）；CANDIDATE 是备用主，FOLLOWER 是从节点。
+// 节点角色（dm 服务约定的取值）：主 / 备 / 从。LEADER 职责：定时事件处理
+// （D11）、控制面（对账/恢复重派/完成事件落表，根包 control.go，随角色启停）、
+// 持久化转发只发布给 leader（persistent.go）；CANDIDATE 是热备（被 dm 提升
+// 后接管控制面），FOLLOWER 是从节点（只跑执行面，永不写集群事实源，D23）。
 const (
 	RoleLeader    = "LEADER"
 	RoleCandidate = "CANDIDATE"
@@ -128,6 +133,7 @@ func (t *nodeTable) get(ctx context.Context) (map[string]Node, error) {
 		}
 		nodes[n.Id] = n
 	}
+	previous := t.nodes
 	t.nodes = nodes
 	t.fetched = time.Now()
 	m.DispatchNodeTableRefreshesTotal.Add(ctx, 1,
@@ -139,5 +145,108 @@ func (t *nodeTable) get(ctx context.Context) (map[string]Node, error) {
 		metric.WithAttributes(attribute.String(telemetry.LabelState, "offline")))
 	slog.Debug("dispatch: node table refreshed",
 		"nodes", len(nodes), "online", online, "duration_ms", time.Since(start).Milliseconds())
+	logNodeTableChange(previous, nodes, online)
 	return nodes, nil
+}
+
+// logNodeTableChange 对比刷新前后的节点表，有变化时以 Info 输出变更摘要
+// （增删节点、上下线、角色与属性变化）：节点表按 TTL 静默刷新，拓扑变化是
+// 排查路由/主备问题的关键事件，必须留痕。首次刷新（previous 为 nil）是基线，
+// 集群全景由启动日志给出，不在这里记变更。
+func logNodeTableChange(previous, current map[string]Node, online int) {
+	if previous == nil {
+		return
+	}
+	joined, left, changed := diffNodes(previous, current)
+	if len(joined)+len(left)+len(changed) == 0 {
+		return
+	}
+	slog.Info("dispatch: cluster node table changed",
+		"joined", joined, "left", left, "changed", changed,
+		"nodes", len(current), "online", online)
+}
+
+// diffNodes 比较新旧两份节点表，给出排序后的变化摘要：joined/left 为增删
+// 节点的一句话概览（id(角色, ip, 在线状态)），changed 为留存节点的变化描述
+// （每节点一条 "id: 变化[, 变化]"，变化间以英文逗号间隔）。两表一致时三个
+// 切片均为空。
+func diffNodes(previous, current map[string]Node) (joined, left, changed []string) {
+	ids := make([]string, 0, len(previous)+len(current))
+	for id := range previous {
+		ids = append(ids, id)
+	}
+	for id := range current {
+		if _, ok := previous[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		prev, was := previous[id]
+		curr, is := current[id]
+		switch {
+		case !was:
+			joined = append(joined, describeNode(curr))
+		case !is:
+			left = append(left, describeNode(prev))
+		default:
+			if desc := nodeChange(prev, curr); desc != "" {
+				changed = append(changed, id+": "+desc)
+			}
+		}
+	}
+	return joined, left, changed
+}
+
+// describeNode 节点的一句话概览：id(角色, ip, online|offline)，供增删节点的
+// 变化描述。
+func describeNode(n Node) string {
+	return fmt.Sprintf("%s(%s, %s, %s)", n.Id, n.Role, n.Ip, onlineText(n.Online))
+}
+
+// nodeChange 描述单个留存节点的字段级变化（上下线、角色、名称、IP、VPC、
+// 标签），多条变化以英文逗号间隔；无变化返回空串。
+func nodeChange(prev, curr Node) string {
+	var parts []string
+	if prev.Online != curr.Online {
+		parts = append(parts, onlineText(prev.Online)+"→"+onlineText(curr.Online))
+	}
+	if prev.Role != curr.Role {
+		parts = append(parts, "role "+prev.Role+"→"+curr.Role)
+	}
+	if prev.Name != curr.Name {
+		parts = append(parts, "name "+prev.Name+"→"+curr.Name)
+	}
+	if prev.Ip != curr.Ip {
+		parts = append(parts, "ip "+prev.Ip+"→"+curr.Ip)
+	}
+	if !slices.Equal(prev.Vpcs, curr.Vpcs) {
+		parts = append(parts, fmt.Sprintf("vpcs %v→%v", prev.Vpcs, curr.Vpcs))
+	}
+	if !labelsEqual(prev.Labels, curr.Labels) {
+		parts = append(parts, fmt.Sprintf("labels %v→%v", prev.Labels, curr.Labels))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// onlineText 在线状态的文本形式。
+func onlineText(online bool) string {
+	if online {
+		return "online"
+	}
+	return "offline"
+}
+
+// labelsEqual 比较节点标签（键 → 多值）：键集合一致且各键的取值一致。
+func labelsEqual(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, av := range a {
+		bv, ok := b[key]
+		if !ok || !slices.Equal(av, bv) {
+			return false
+		}
+	}
+	return true
 }

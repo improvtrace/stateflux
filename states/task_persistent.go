@@ -121,6 +121,7 @@ type TaskPersistent struct {
 	Phase          TaskPhase       // 调度侧阶段，见 TaskPhase
 	Outcome        TaskOutcome     // 终态类别，仅 Phase=Terminal 时有效
 	ErrorSummary   string          // 终态错误摘要（成功为空）
+	ExecVersion    int64           // 执行版本：认领时递增并随签名下发，完成事件回带；终态/重派按版本条件更新
 	TimeoutMs      int64           // 单次执行预算（毫秒），对账超时阈值
 	MaxAttempts    int32           // 最大重试次数（重试由异步任务框架实施）
 	ClaimedNode    string          // 认领节点（ClaimPending 认领时写入）；随行注入 AttributeClaimedNode，选点时最优先匹配
@@ -145,13 +146,15 @@ type TaskPersistentClaim struct {
 }
 
 // TaskPersistentRepo 是 task_persistents 的数据层接口。实现方必须保证：
-//   - ClaimPending 用 FOR UPDATE SKIP LOCKED 认领，多节点并发安全，
-//     原子完成 pending→dispatching、写 claimed_node
+//   - ClaimPending / Claim 认领时原子递增 exec_version 并写 claimed_node，
+//     返回的行携带认领后的执行版本（随签名下发，完成事件回带）
 //   - Create 对 IdempotencyKey 冲突幂等（返回已有行，不报错）
-//   - MarkDispatched / MarkTerminal 对阶段不匹配的行幂等（忽略）
+//   - MarkTerminal / Requeue 按 (id, exec_version) 条件更新：只有持有当前
+//     执行版本的一方（发布通道、完成事件、对账）能动该行；版本不匹配即
+//     「迟到的旧执行」（超时重派后的僵尸执行），忽略而非报错
 type TaskPersistentRepo interface {
-	// Create 落表（Phase 置 TaskPhasePending），dispatch 前调用。Id 由调用方
-	// 雪花生成；IdempotencyKey 冲突时返回已存在的行。
+	// Create 落表（Phase 置 TaskPhasePending，ExecVersion 置 0），dispatch
+	// 前调用。Id 由调用方雪花生成；IdempotencyKey 冲突时返回已存在的行。
 	Create(ctx context.Context, m *TaskPersistent) (*TaskPersistent, error)
 
 	// Get 按 ID 查询单行，不存在返回包裹 ErrTaskNotFound 的错误。
@@ -159,27 +162,31 @@ type TaskPersistentRepo interface {
 
 	// ClaimPending 认领一批 pending 任务并置为 dispatching（两阶段第一步）。
 	// 认领顺序按 CreatedAt ASC；发布成功后调 MarkDispatched 完成
-	// dispatching→dispatched。
+	// dispatching→dispatched。返回的行携带认领后的 ExecVersion。
 	ClaimPending(ctx context.Context, cond *TaskPersistentClaim) ([]*TaskPersistent, error)
 
-	// Claim 按 ID 认领已落表的单行（pending→dispatching、写 claimed_node）。
-	// 供持久化转发通道使用：只动指定行，不像 ClaimPending 那样按资源批量
-	// 扫描。行不在 pending（已被认领/已发布/已终态）时返回 false，不报错。
-	Claim(ctx context.Context, id int64, node string) (bool, error)
+	// Claim 按 ID 认领已落表的单行（pending→dispatching、写 claimed_node、
+	// 递增 ExecVersion）。供持久化转发通道使用：只动指定行，不像 ClaimPending
+	// 那样按资源批量扫描。行不在 pending（已被认领/已发布/已终态）时返回
+	// ok=false，不报错；ok=true 时 version 是认领后的执行版本。
+	Claim(ctx context.Context, id int64, node string) (version int64, ok bool, err error)
 
 	// MarkDispatched 批量把 dispatching 行置为 dispatched（两阶段第二步，
 	// 发布成功才调用）。非 dispatching 行忽略。
 	MarkDispatched(ctx context.Context, ids []int64) error
 
-	// MarkTerminal 写终态：Phase=Terminal、Outcome、ErrorSummary、FinishedAt。
-	MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string) error
+	// MarkTerminal 按 (id, version) 写终态：Phase=Terminal、Outcome、
+	// ErrorSummary、FinishedAt。版本不匹配（迟到的旧执行）或行不在
+	// dispatching/dispatched（已终态的重复回调）时 applied=false，不报错。
+	MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string, version int64) (applied bool, err error)
 
-	// Requeue 回 pending 等待重派（发布失败或对账回收），恢复通道会再次认领。
-	Requeue(ctx context.Context, id int64) error
+	// Requeue 按 (id, version) 回 pending 等待重派（发布失败或对账回收），
+	// 恢复通道会再次认领并递增版本。版本不匹配时忽略（该行已被下一任认领）。
+	Requeue(ctx context.Context, id int64, version int64) error
 
 	// Inflight 返回 dispatching 或 dispatched 且 UpdatedAt 早于 olderThan 的行
 	//（两阶段任一步卡住都算在途），按 UpdatedAt ASC 排序，limit 限制行数，
-	// 供对账循环。
+	// 供对账循环。行携带当前 ExecVersion。
 	Inflight(ctx context.Context, olderThan time.Time, limit int) ([]*TaskPersistent, error)
 }
 
@@ -326,6 +333,7 @@ func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersist
 			Where(taskpersistent.IDIn(ids...)).
 			SetPhase(int8(TaskPhaseDispatching)).
 			SetClaimedNode(cond.Node).
+			AddExecVersion(1).
 			Save(ctx); err != nil {
 			return err
 		}
@@ -348,10 +356,11 @@ func (r *taskPersistentRepo) ClaimPending(ctx context.Context, cond *TaskPersist
 	return out, tx.Commit()
 }
 
-// Claim 按 ID 认领单行：单条 UPDATE 原子完成 pending→dispatching 并写
-// claimed_node，affected=0 即行不处于 pending（已被认领或已越过该阶段），
-// 多实例并发认领同一行只有一个成功。
-func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (ok bool, err error) {
+// Claim 按 ID 认领单行：单条 UPDATE 原子完成 pending→dispatching、写
+// claimed_node 并递增执行版本，affected=0 即行不处于 pending（已被认领或已
+// 越过该阶段），多实例并发认领同一行只有一个成功。认领成功后回读执行版本
+// （认领后版本只随下一次 pending 认领变化，读后写稳定）。
+func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (version int64, ok bool, err error) {
 	start := time.Now()
 	defer func() { dbOp(ctx, "claim", start, err) }()
 	affected, err := r.client.TaskPersistent.Update().
@@ -361,11 +370,18 @@ func (r *taskPersistentRepo) Claim(ctx context.Context, id int64, node string) (
 		).
 		SetPhase(int8(TaskPhaseDispatching)).
 		SetClaimedNode(node).
+		AddExecVersion(1).
 		Save(ctx)
-	if err != nil {
-		return false, err
+	if err != nil || affected == 0 {
+		return 0, false, err
 	}
-	return affected > 0, nil
+	row, err := r.client.TaskPersistent.Query().
+		Where(taskpersistent.IDEQ(id)).
+		Only(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return row.ExecVersion, true, nil
 }
 
 func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) (err error) {
@@ -388,17 +404,21 @@ func (r *taskPersistentRepo) MarkDispatched(ctx context.Context, ids []int64) (e
 	return err
 }
 
-func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string) (err error) {
+// MarkTerminal 按 (id, version) 写终态：Phase=Terminal、Outcome、
+// ErrorSummary、FinishedAt。版本条件挡住迟到的旧执行（超时重派后僵尸执行
+// 的完成事件）；阶段条件挡住已终态行的重复回调。applied=false 即被幂等忽略。
+func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, errSummary string, version int64) (applied bool, err error) {
 	start := time.Now()
 	defer func() { dbOp(ctx, "mark_terminal", start, err) }()
 	if outcome == TaskOutcomeUnset {
-		return errors.New("states: terminal outcome must be set explicitly")
+		return false, errors.New("states: terminal outcome must be set explicitly")
 	}
 	// dispatching 行也允许落终态（发布成功但未确认即崩溃的行，对账按 backend
 	// 终态收敛）；pending/terminal 行忽略
 	n, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
+			taskpersistent.ExecVersionEQ(version),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
 		).
 		SetPhase(int8(TaskPhaseTerminal)).
@@ -409,15 +429,18 @@ func (r *taskPersistentRepo) MarkTerminal(ctx context.Context, id int64, outcome
 	if err == nil && n == 0 {
 		logSkipped(ctx, "mark_terminal", id, 1)
 	}
-	return err
+	return n > 0, err
 }
 
-func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64) (err error) {
+// Requeue 按 (id, version) 回 pending 等待重派：只有持有当前执行版本的一方
+// （发布通道、对账）能动该行；版本不匹配即该行已被下一任认领，忽略。
+func (r *taskPersistentRepo) Requeue(ctx context.Context, id int64, version int64) (err error) {
 	start := time.Now()
 	defer func() { dbOp(ctx, "requeue", start, err) }()
 	n, err := r.client.TaskPersistent.Update().
 		Where(
 			taskpersistent.IDEQ(id),
+			taskpersistent.ExecVersionEQ(version),
 			taskpersistent.PhaseIn(int8(TaskPhaseDispatching), int8(TaskPhaseDispatched)),
 		).
 		SetPhase(int8(TaskPhasePending)).
@@ -472,6 +495,7 @@ func taskPersistent(en *ent.TaskPersistent) *TaskPersistent {
 		Phase:          TaskPhase(en.Phase),
 		Outcome:        TaskOutcome(en.Outcome),
 		ErrorSummary:   en.ErrorSummary,
+		ExecVersion:    en.ExecVersion,
 		TimeoutMs:      en.TimeoutMs,
 		MaxAttempts:    en.MaxAttempts,
 		ClaimedNode:    en.ClaimedNode,

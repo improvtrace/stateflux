@@ -14,27 +14,36 @@
             ┌────────────────────────────────────────────────────────┐
             │                     entry.go（组装）                    │
             └────────────────────────────────────────────────────────┘
-  cron tick ──CronEvent──▶ listener ──▶ CronScheduler
+  cron tick ──CronEvent──▶ listener ──▶ CronScheduler（仅 LEADER，D11）
                                      │  Durable：factory.Generate 产出批次
                                      ▼
   Publisher.Dispatch ──落表（pending）──▶ PG: task_persistents ◀──reconcile──┐
-       │ ClaimPending（→dispatching）                                        │
+       │ ClaimPending（→dispatching，exec_version 递增随签名下发）           │
        ▼ 组装 Signature（空 RoutingKey + Attribute headers）发布            │
        ▼ dispatch 匹配节点表生成路由 queue:<resource>/<node>（两阶段确认）  │
-  queue（Redis，无持久化）──▶ Worker(资源×节点) ──成功内联回写──▶ terminal   │
-                                     │ 完成/失败                             │
-                                     ▼                                      │
-  Reconciler：在途超时收敛（终态/回 pending）＋ DispatchPending 重派 ◀───────┘
-  （entry 启动时先跑一轮：重启/停止前未执行完的任务重新 dispatch 到队列）
+  queue（Redis，无持久化）──▶ Worker(资源×节点，全节点) ──完成事件（Stream）│
+                                     │                                      ▼
+                                     │                     控制面（仅 LEADER，D23/D25）
+                                     │                     ├─ 落终态 + 清账本
+                                     └───────────────────▶ └─ 超时对账（终态/回 pending）
+                                                            ＋ DispatchPending 重派 ◀┘
+  （控制面启动先跑一轮：消化前任调度面崩溃/停止时遗留的在途行，再启动循环）
 ```
 
 核心不变式：**PG 的 task_persistents 是唯一事实源**。持久化任务在 dispatch
 之前先落表（pending），之后按 phase 维护各阶段状态；Redis 队列无持久化，
 崩溃后内容可全丢，恢复由 phase + updated_at 对账完成，非终态行由发布通道
 重派。队列按 资源×节点 划分（queue:<resource>/<node>）：发布前 dispatch 以
-Attribute headers 匹配集群节点表选出目标节点，任务由目标节点的 worker 消费。发布是两阶段（认领→dispatching，发布成功→dispatched），由此产生
+Attribute headers 匹配集群节点表选出目标节点，任务由目标节点的 worker 消费。
+发布是两阶段（认领→dispatching，发布成功→dispatched），由此产生
 **至少一次投递**语义——发布成功但未确认即崩溃的行会被重派，消费端必须按
 IdempotencyKey 幂等。
+
+**数据作用域随角色（D23）**：对 task_persistents（集群作用域）的读写只发生
+在控制面（对账、恢复重派、完成事件落表、发布通道）——控制面仅 LEADER 运行
+（D25）；worker 执行完不再写库，终态经完成事件回到控制面（D24）。部署上各
+节点以同一 DSN 经代理连库（主/备指向中心库、从节点指向本地库），框架不感知
+代理，也不依赖它——即使某个节点连到了错误的库，也不会因此写坏集群事实源。
 
 持久化转发（其他节点只经 Dispatcher 提交持久化任务，DB 写入收敛在 leader）：
 
@@ -49,7 +58,8 @@ producer Dispatcher ──AttributePersistent──▶ 包装为 persistent_forw
 
 ```
 stateflux/                        # 根包 package schedule（import 路径 github.com/improvtrace/stateflux）
-├── queue/                        # [已就位] machinery fork：异步执行框架（broker/backend/lock/worker）
+├── completion/                   # [已实装] 完成事件通道（package completion）：worker 终态 → Stream → 控制面落表（D24）
+├── queue/                        # [已就位] machinery fork：异步执行框架（broker/backend/lock/worker，完成监听器 SetCompletionListener）
 ├── tasks/                        # [已实装] 任务定义核心包（package tasks）
 │   ├── task.go                   #   TaskSpec/Registry/NewRow/Validate（handler 签名约定）
 │   ├── payload.go                #   Encode/Decode（单 string Arg 承载 JSON）
@@ -85,6 +95,8 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 ├── wire.go                       # [已实装] InitializeRuntime 注入器（wireinject）
 ├── wire_gen.go                   # wire 生成物
 ├── scheduler.go                  # [已实装] 事件总线 Listener + CronScheduler + 发布通道 Publisher（两阶段）
+├── control.go                    # [已实装] 控制面 ControlPlane + 角色驱动 RoleWatcher（D23/D25）
+├── completions.go                # [已实装] 完成事件的落库处理（终态按版本条件写入）
 ├── entry.go                      # [已实装] Config + Run（生命周期编排）+ wire 装配集（ProviderSet/Runtime/NewSpecs）
 ├── tasks/example/                # 框架特性测试任务（integration 标签，默认构建不含）：cronbatch / cronstateless / disabled / idempotency / routing / forward，一目录一任务
 ├── docs/
@@ -153,11 +165,15 @@ Create/Get/ClaimPending/Claim/MarkDispatched/MarkTerminal/Requeue/Inflight；ent
 // 仅是加速索引：Redis 无持久化，重启即丢，事实源是表里的 Phase+UpdatedAt，
 // 对账不依赖 Ledger 存活。
 
-// Reconciler 周期对账（entry 启动时先跑一轮，即启动恢复）：
+// Reconciler 周期对账（控制面组件，仅 LEADER 运行；启动即先跑一轮接管恢复）：
 //   在途行（dispatching 或 dispatched 超时）→ 查 queue backend 的任务终态
-//     ├─ 已有终态（成功/失败）→ 按终态落表
-//     └─ 无记录（Redis 丢/未执行）→ 回 pending（恢复通道重派）
+//     ├─ 已有终态（成功/失败）→ 按行上 exec_version 条件落表
+//     └─ 无记录（Redis 丢/未执行）→ 回 pending（恢复通道重派，同样按版本）
 //   随后 DispatchPending(nil)：全部 pending 行重新 dispatch 到队列
+//
+// exec_version：每次认领（ClaimPending/Claim）原子递增并随签名下发
+// （AttributeExecVersion），完成事件回带——终态与重派都按 (id, version)
+// 条件更新，迟到的旧执行（超时重派后的僵尸执行）写不动当前行（D26）
 ```
 
 ### 3.3 scheduler.go — 发布通道 Publisher（两阶段）
@@ -252,14 +268,14 @@ headers 携带 AttributeResource，RoutingKey 留空）经 dispatcher 直发。
 （`Config.ClusterDiscoverer`，实现为 cluster 包的 dm 服务客户端）的
 `ListClusterNodesStatus` 响应（`node_id`）获取。wire 装配集（`ProviderSet`/
 `Runtime`/`NewSpecs` 与各 provider）与 `Run` 同在 `entry.go`。与伪代码的差异：
-handler 包装为**成功内联回写**——执行成功
-即 `MarkTerminal(succeeded)`（用脱离取消的 ctx，停机不丢最后一次回写）；
-失败不内联回写，因为 queue 可能仍在重试（RETRY 状态），失败终态由对账按
-backend 状态收敛。worker 启动用 `LaunchAsync(errCh)` 并排空错误通道。
-启动顺序保持设计：绑定校验 → 经 dm 确认本节点 ID → 首轮对账（先于一切发布：
-消化崩溃残留，把重启/停止前未执行完的任务重新 dispatch）→ worker →
-listener/cron/reconciler；退出：ctx 取消 → 各循环退出 → server.Shutdown 停
-worker。
+handler 包装只有执行日志与指标——**不再回写终态**（D8），worker 完成钩子把
+完成事件发往控制面（completion 包，D24）。worker 启动用 `LaunchAsync(errCh)`
+并排空错误通道。启动顺序：绑定校验 → 经 dm 确认本节点 ID → 装配 → 注册
+完成监听器与 handler → **首次角色判定**（RoleWatcher.Poll：LEADER 即在启动
+路径上启动控制面——首轮对账先于 worker，消化前任调度面崩溃/停止时遗留的
+在途行；其余角色 standby 只跑执行面）→ worker → listener/cron/角色轮询。
+退出：ctx 取消 → 各循环退出（角色轮询退出时停止控制面）→ server.Shutdown
+停 worker。
 
 ### 3.8 tasks/persistents — 持久化转发消费侧
 
@@ -318,11 +334,15 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   StateScheduler 移除）。队列名统一由 `dispatch.QueueName(resource, node)`
   生成，发布与消费两侧共用，无独立注册点；消费并发随
   `TaskSpec.Concurrency` 声明（缺省 10）。
-- **D8 完成回写：成功内联、失败走对账**。handler 包装在执行成功时立即
-  `MarkTerminal(succeeded)`；失败不内联回写——queue 可能仍在重试（RETRY），
-  失败终态由对账按 backend 的 FAILURE 状态收敛（延迟≈对账间隔）。
-  taskID 经第二个 Arg 传入 handler（`func(payload string, taskID int64) error`），
-  使包装无需反射。
+- **D8 完成收敛：完成事件快路径 + 对账兜底（修订：原为「成功内联回写」，
+  worker 直接写 task_persistents；随 D23 数据作用域划分移除）**。handler
+  包装只有执行日志与指标，不写库；taskID 仍经第二个 Arg 传入
+  （`func(payload string, taskID int64) error`），完成监听器据此组装事件。
+  终态的两条收敛路径：queue 终态写入 backend 后的完成监听器把事件发往
+  Stream（D24），控制面落表（快路径，秒级）；失败执行（可能仍在重试）不发
+  事件，重试耗尽的 FAILURE 由对账按 backend 状态收敛（兜底，延迟≈对账
+  间隔）。事件与终态写入的顺序约定：监听器在 SetStateSuccess/Failure 之后
+  触发，事件与 backend 状态一致；重试不触发。
 - **D9 定时触发仅保留 cron（CronScheduler）**。固定周期（v0 的 Period 字段
   与 PeriodScheduler 设想）已移除，亚分钟节奏用 robfig/cron 的 @every
   描述符在 `TaskSpec.Cron` 内表达。
@@ -348,9 +368,10 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   到点的批次落表后随即发布，表不再积压待认领任务；水位触发/CountPending/
   补货逻辑整体移除，队列规格收敛为消费并发声明。收益：状态迁移路径唯一
   （落表→发布→确认），无「表积压但队列空闲」的错配。
-- **D14 恢复语义：启动 + 对账统一的重派通道**。Publisher.DispatchPending
-  （types 空 = 全部类型）是 pending 行的唯一出口；entry 启动时首轮对账先于
-  worker 启动执行，把重启/停止前未执行完的任务（pending/dispatching/
+- **D14 恢复语义：启动 + 对账统一的重派通道（修订：对账属控制面，仅
+  LEADER 运行，见 D25）**。Publisher.DispatchPending（types 空 = 全部类型）
+  是 pending 行的唯一出口；控制面启动先同步跑一轮对账（接管恢复，先于
+  worker），把前任调度面崩溃/停止时遗留的任务（pending/dispatching/
   dispatched）重新 dispatch 到任务队列；周期对账以同一机制消化运行期故障
   （Redis 丢失、发布卡住）。非终态行一律重派，无死信判定（D3）。
 - **D15 恢复期任务全部由本表自持**：task_persistents 行与 Signature 的关联
@@ -404,7 +425,7 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
 
 - **D20 指标采集：otel API 埋点 + Prometheus 端点**。契约与装配同属
   `telemetry` 包：catalog 为唯一清单，`telemetry.Instruments` 以 otel API
-  构建 63 个仪器（惰性绑定全局 MeterProvider，未装配 SDK 时 no-op 零开销）；
+  构建 64 个仪器（惰性绑定全局 MeterProvider，未装配 SDK 时 no-op 零开销）；
   `telemetry.Setup` 是唯一 SDK 装配点（Prometheus reader + `GET /metrics`，
   `[telemetry] metrics_listen` 配置，置空关闭端点）。otel 仪器名与契约名完全
   一致（下划线形式），导出按 `UnderscoreEscapingWithoutSuffixes` 原样输出
@@ -435,6 +456,51 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   PostgreSQL / Redis / dm 桩，但它验证的是真实进程的真实表现，且与
   `make build-integration` 后的手工运行是同一条路径；go test 只保留不需要
   外部依赖的单元测试。
+- **D23 控制面/执行面与数据作用域：集群事实源只在控制面读写，控制面仅
+  LEADER 运行**。节点按 dm 的运行时角色分工：**控制面**（对账、恢复重派、
+  完成事件落表、发布通道）只在 LEADER 上活跃，是可整体启停的组件组
+  （D25）；**执行面**（worker 消费各自队列、执行 handler、发完成事件）在
+  所有节点常驻，不感知角色。由此 task_persistents 的任何读写都发生在控制面
+  活跃的节点上。部署含义：各节点以**同一 DSN** 经代理连 PostgreSQL——
+  LEADER/CANDIDATE 被代理指向中心库，FOLLOWER 指向本地库；框架不配置、
+  不感知代理，但保证 FOLLOWER 进程不会写集群事实源（它没有写路径）。本地
+  库仅部署方自用（框架不建表不读它；本地运行的业务任务若直接读本地库属于
+  handler 层实现，见 §5.2 分层澄清）；启动就绪检查（states.Open）对全部
+  角色生效，本地库需先行迁移。`postgres_up` 探活各节点探测自己 DSN 所指的
+  库。全角色共用同一中心 Redis（队列/账本/完成事件/对账的 backend 状态）。
+- **D24 完成事件流：queue 完成监听器 → Redis Stream → 控制面落表**。
+  queue.Server 暴露 SetCompletionListener，在 SetStateSuccess/Failure 写入
+  之后触发（重试不触发；监听器错误与 panic 只记日志，不影响任务结果）。装
+  配方注册的监听器把终态编码为事件（task_id/resource/exec_version/outcome/
+  error/node/finished_at）XADD 到 `schedule:completions`（MAXLEN ~ 裁剪，
+  事件可由对账重建，不要求持久完整）；只对有表行的任务发（发布约定第二
+  Arg 的 taskID>0，无状态直发不发）。控制面以消费组 `control`、消费者名 =
+  本节点 ID 消费：处理成功才 XACK；失败留 pending，消费循环每轮先消化自己
+  的 pending，启动/接管时 XAUTOCLAIM 接管失联成员（阈值大于单条处理预算）
+  ——调度面成员切换后事件不丢、不卡在失联节点手里。通道语义至少一次：落表
+  按版本幂等（D26）。选 Stream 而非 List 或按节点路由的 settle 任务：消费
+  组天然支持控制面成员交接；按节点队列会把事件困在掉线中心节点的私有队列
+  里。不用 queue 原生 OnSuccess/OnError：那些走 SendTask 绕过 dispatch 路由。
+- **D25 控制面随运行时角色启停：RoleWatcher + CANDIDATE 热备**。角色由
+  外部 cluster（dm）决定、经节点表缓存感知（变化至多一个缓存 TTL 生效，无
+  需重启）。RoleWatcher 周期（5s）经 `Dispatcher.LocalRole` 取角色，只在
+  「已知角色」变化时切换控制面：→LEADER 启动（先同步跑一轮接管恢复对账，
+  再起对账循环与完成事件消费），→其他角色停止；角色查不到（dm 故障、本
+  节点不在表内）保持现状并只告警一次——dm 抖动不应让调度面停摆（与 D11
+  的逐 tick 丢弃互补：cron 门禁防重复触发，控制面启停收敛全部写职责）。
+  CANDIDATE 热备：平时只跑执行面，被 dm 提升后自动接管；FOLLOWER 永不承担
+  调度职责。`control_plane_active` gauge 集群求和恒为 1（0 = 全员非主，
+  >1 = dm 表异常）。
+- **D26 执行版本：终态与重派按 (id, exec_version) 条件更新**。完成事件
+  异步化引入僵尸执行：行超时重派后，旧执行迟到的失败事件会把已被新一次
+  执行接手的行标成失败。沿用旧调度的 ExecVersion 思路——每次认领
+  （ClaimPending/Claim）原子递增行的 exec_version 并随签名下发
+  （AttributeExecVersion header），完成事件回带；MarkTerminal/Requeue 的
+  UPDATE 都带版本与阶段条件，只有持有当前版本的一方能动该行。迟到的旧
+  版本事件被拒绝并计数（completion_events_stale_total{resource}，重派压力
+  的信号，非故障）；对账以扫描到的行版本做 CAS，版本过期即让位（本轮视图
+  过期，下一轮重扫）。无 exactly-once——重复事件（行已同终态）与并发收敛
+  仍靠幂等（D1/D8）。
 
 ### 后续待做（无待决项）
 
@@ -483,7 +549,9 @@ method、10 个 factory、35 个队列分区、task/sched_jobs 两级表）与
       且生产方绕过发布通道，需要直接落表或接受 wake-only）；
   (c) 过渡期沿用旧 dispatch 包与新框架并存。
   本模型下生产方只需落表（pending 行由恢复通道自动带走），G1 的方案 (b)
-  复杂度低于 v0（无需实现 wake）。
+  复杂度低于 v0（无需实现 wake）。D24 的完成事件 Stream（消费组 + 接管）
+  是跨进程事件通道的现成载体：若选方案 (a) gRPC 提交接口，其事件回流可
+  复用同一 Stream 形态。
 - **G2 业务并发约束**（chpass 类强需求）：同主体互斥（UniqueEntryRunning）、
   资源配额（ResourceLimits 按 label 计数）、同资产限流（SameLess）、保序
   重试（blockBuffer 前端插回）。框架表已不含 biz_* 预留列（D4），此类约束

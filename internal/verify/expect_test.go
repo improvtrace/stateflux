@@ -47,6 +47,7 @@ func healthyRun() string {
 	b.WriteString(line(telemetry.Up, 1))
 	b.WriteString(line(telemetry.RedisUp, 1))
 	b.WriteString(line(telemetry.PostgresUp, 1))
+	b.WriteString(line(telemetry.ControlPlaneActive, 1))
 	return b.String()
 }
 
@@ -70,7 +71,7 @@ func byName(results []Result, name string) Result {
 func TestEvaluateHealthyRun(t *testing.T) {
 	results := Evaluate(mustParse(t, healthyRun()), expectations, 3)
 	assert.Equal(t, 0, Failed(results), "%+v", results)
-	require.Len(t, results, 4+5, "每个任务一项 + 全局 5 项（无失败执行、错误计数器、三个探活）")
+	require.Len(t, results, 4+6, "每个任务一项 + 全局 6 项（无失败执行、错误计数器、三个探活与控制面）")
 	assert.Contains(t, byName(results, "example_cron_batch").Name, "3 ticks")
 	assert.Contains(t, byName(results, "example_idempotency").Name, "3 executions")
 }

@@ -24,15 +24,27 @@ type ExtClusterDiscoverer interface {
 	ListClusterNodes(ctx context.Context) (ClusterNodes, error)
 }
 
-// LocalNodeID 经发现服务查询本节点 ID：响应携带的 LocalID。启动时调用一次
-// （先于一切装配），没有节点标识就无法确定分节点队列与 claimed_node。
-func LocalNodeID(ctx context.Context, d ExtClusterDiscoverer) (string, error) {
+// DiscoverClusterNodes 查询一次集群节点表并校验本节点 ID：启动时调用一次
+// （先于一切装配），没有节点标识就无法确定分节点队列与 claimed_node；完整
+// 节点表供启动日志输出集群全景（见 FormatClusterNodes）。
+func DiscoverClusterNodes(ctx context.Context, d ExtClusterDiscoverer) (ClusterNodes, error) {
 	nodes, err := d.ListClusterNodes(ctx)
 	if err != nil {
-		return "", fmt.Errorf("dispatch: query local node id: %w", err)
+		return ClusterNodes{}, fmt.Errorf("dispatch: query cluster nodes: %w", err)
 	}
 	if nodes.LocalID == "" {
-		return "", errors.New("dispatch: discoverer returned empty local node id")
+		return ClusterNodes{}, errors.New("dispatch: discoverer returned empty local node id")
+	}
+	return nodes, nil
+}
+
+// LocalNodeID 经发现服务查询本节点 ID：响应携带的 LocalID。启动时调用一次
+// （先于一切装配），只要节点标识不要节点表时用它；两者都要用
+// DiscoverClusterNodes，一次查询。
+func LocalNodeID(ctx context.Context, d ExtClusterDiscoverer) (string, error) {
+	nodes, err := DiscoverClusterNodes(ctx, d)
+	if err != nil {
+		return "", err
 	}
 	return nodes.LocalID, nil
 }

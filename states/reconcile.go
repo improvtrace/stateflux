@@ -167,9 +167,10 @@ func (r *Reconciler) settle(ctx context.Context, row *TaskPersistent) {
 	}
 }
 
-// requeue 把行退回 pending，失败只记日志：下一轮对账会再次扫到该行。
+// requeue 把行退回 pending，失败只记日志：下一轮对账会再次扫到该行。按扫描
+// 到的执行版本条件更新：版本已被下一任认领推进时忽略（本轮视图过期）。
 func (r *Reconciler) requeue(ctx context.Context, row *TaskPersistent, reason string) {
-	if err := r.repo.Requeue(ctx, row.Id); err != nil {
+	if err := r.repo.Requeue(ctx, row.Id, row.ExecVersion); err != nil {
 		telemetry.I().ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "requeue")))
 		slog.Error("states: failed to requeue task",
 			"task_id", row.Id, "reason", reason, "error", err)
@@ -180,13 +181,20 @@ func (r *Reconciler) requeue(ctx context.Context, row *TaskPersistent, reason st
 		attribute.String(telemetry.LabelReason, reason)))
 }
 
-// finish 落终态并清理账本。
+// finish 落终态并清理账本。按扫描到的执行版本条件更新：版本不匹配说明该行
+// 已被重派（本轮视图过期），静默让位。
 func (r *Reconciler) finish(ctx context.Context, row *TaskPersistent, outcome TaskOutcome, errSummary string) {
 	m := telemetry.I()
-	if err := r.repo.MarkTerminal(ctx, row.Id, outcome, errSummary); err != nil {
+	applied, err := r.repo.MarkTerminal(ctx, row.Id, outcome, errSummary, row.ExecVersion)
+	if err != nil {
 		m.ReconcileErrorsTotal.Add(ctx, 1, metric.WithAttributes(attribute.String(telemetry.LabelStage, "mark_terminal")))
 		slog.Error("states: failed to mark task terminal",
 			"task_id", row.Id, "resource", row.Resource, "outcome", outcome, "error", err)
+		return
+	}
+	if !applied {
+		slog.Debug("states: terminal write skipped (settled elsewhere or stale execution)",
+			"task_id", row.Id, "resource", row.Resource)
 		return
 	}
 	m.ReconcileSettledTotal.Add(ctx, 1, metric.WithAttributes(

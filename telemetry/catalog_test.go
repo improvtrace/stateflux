@@ -17,7 +17,8 @@ func TestCatalogIsWellFormed(t *testing.T) {
 	knownComponents := map[string]bool{
 		ComponentScheduler: true, ComponentPublisher: true, ComponentDispatch: true,
 		ComponentReconciler: true, ComponentExecution: true, ComponentState: true,
-		ComponentRuntime: true,
+		ComponentCompletion: true,
+		ComponentRuntime:    true,
 	}
 
 	seen := make(map[string]bool)
@@ -125,7 +126,8 @@ func TestCatalogCoversCoreLifecycle(t *testing.T) {
 		ReconcileRoundsTotal,
 		ReconcileErrorsTotal,
 		TaskExecutionsTotal,
-		TaskWritebackErrorsTotal,
+		CompletionEventErrorsTotal,
+		ControlPlaneActive,
 		QueueMessagesProcessedTotal,
 		QueuePanicsTotal,
 		DBOperationsTotal,

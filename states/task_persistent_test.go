@@ -142,12 +142,13 @@ func TestRepoClaimAndPhaseTransitions(t *testing.T) {
 	r, err := repo.Create(ctx, row("echo", ""))
 	require.NoError(t, err)
 
-	// Claim：pending → dispatching，写认领节点；只有 pending 可认领
-	ok, err := repo.Claim(ctx, r.Id, "node-9")
+	// Claim：pending → dispatching，写认领节点并递增执行版本；只有 pending 可认领
+	claimedVersion, ok, err := repo.Claim(ctx, r.Id, "node-9")
 	require.NoError(t, err)
 	assert.True(t, ok)
+	assert.Equal(t, int64(1), claimedVersion, "首次认领后执行版本为 1")
 
-	ok, err = repo.Claim(ctx, r.Id, "node-9")
+	_, ok, err = repo.Claim(ctx, r.Id, "node-9")
 	require.NoError(t, err)
 	assert.False(t, ok, "已越过 pending 的行不可重复认领")
 
@@ -157,20 +158,28 @@ func TestRepoClaimAndPhaseTransitions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhaseDispatched, got.Phase)
 
-	// MarkTerminal：dispatching/dispatched → terminal（succeeded，带终态时间）
-	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, ""))
+	// MarkTerminal：按当前执行版本把 dispatching/dispatched 行落终态（succeeded，
+	// 带终态时间）；版本不匹配（迟到的旧执行）被拒绝
+	applied, err := repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "", claimedVersion+1)
+	require.NoError(t, err)
+	assert.False(t, applied, "版本不匹配的终态写入被拒绝")
+	applied, err = repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "", claimedVersion)
+	require.NoError(t, err)
+	assert.True(t, applied)
 	got, err = repo.Get(ctx, r.Id)
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhaseTerminal, got.Phase)
 	assert.Equal(t, TaskOutcomeSucceeded, got.Outcome)
 	assert.NotNil(t, got.FinishedAt)
 
-	// 终态行不再迁移：Claim false；批量迁移对阶段不匹配的行幂等忽略（不报错）
-	ok, err = repo.Claim(ctx, r.Id, "node-9")
+	// 终态行不再迁移：Claim false；阶段/版本条件让重复回调幂等落空（不报错）
+	_, ok, err = repo.Claim(ctx, r.Id, "node-9")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.NoError(t, repo.MarkDispatched(ctx, []int64{r.Id}))
-	assert.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeFailed, "x"))
+	applied, err = repo.MarkTerminal(ctx, r.Id, TaskOutcomeFailed, "x", claimedVersion)
+	require.NoError(t, err)
+	assert.False(t, applied, "终态不被覆盖")
 	got, err = repo.Get(ctx, r.Id)
 	require.NoError(t, err)
 	assert.Equal(t, TaskOutcomeSucceeded, got.Outcome, "终态不被覆盖")
@@ -182,24 +191,32 @@ func TestRepoRequeue(t *testing.T) {
 
 	r, err := repo.Create(ctx, row("echo", ""))
 	require.NoError(t, err)
-	claimed, err := repo.Claim(ctx, r.Id, "node-1")
+	version, claimed, err := repo.Claim(ctx, r.Id, "node-1")
 	require.NoError(t, err)
 	assert.True(t, claimed)
 	require.NoError(t, repo.MarkDispatched(ctx, []int64{r.Id}))
 
-	// Requeue：dispatching/dispatched → pending（claimed_node 保留，供诊断追溯）
-	require.NoError(t, repo.Requeue(ctx, r.Id))
+	// Requeue：按版本把 dispatching/dispatched 行退回 pending（claimed_node
+	// 保留，供诊断追溯）；版本不匹配（已被下一任认领）忽略
+	require.NoError(t, repo.Requeue(ctx, r.Id, version+1))
 	got, err := repo.Get(ctx, r.Id)
+	require.NoError(t, err)
+	assert.Equal(t, TaskPhaseDispatched, got.Phase, "版本不匹配的重派被拒绝")
+	require.NoError(t, repo.Requeue(ctx, r.Id, version))
+	got, err = repo.Get(ctx, r.Id)
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhasePending, got.Phase)
 	assert.Equal(t, "node-1", got.ClaimedNode)
 
-	// 终态行不回退：重新认领 → 落终态 → Requeue 幂等忽略，阶段不变
-	claimed, err = repo.Claim(ctx, r.Id, "node-2")
+	// 终态行不回退：重新认领（版本递增）→ 落终态 → 旧版本 Requeue 幂等忽略
+	version, claimed, err = repo.Claim(ctx, r.Id, "node-2")
 	require.NoError(t, err)
 	assert.True(t, claimed)
-	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeFailed, "boom"))
-	assert.NoError(t, repo.Requeue(ctx, r.Id))
+	assert.Equal(t, int64(2), version, "重派后再认领版本递增")
+	applied, err := repo.MarkTerminal(ctx, r.Id, TaskOutcomeFailed, "boom", version)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.NoError(t, repo.Requeue(ctx, r.Id, version-1))
 	got, err = repo.Get(ctx, r.Id)
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhaseTerminal, got.Phase)
@@ -221,19 +238,25 @@ func TestRepoLogsSkippedTransitions(t *testing.T) {
 	r, err := repo.Create(ctx, row("echo", ""))
 	require.NoError(t, err)
 
-	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, ""))
-	require.NoError(t, repo.Requeue(ctx, r.Id))
+	applied, err := repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "", 0)
+	require.NoError(t, err)
+	assert.False(t, applied)
+	require.NoError(t, repo.Requeue(ctx, r.Id, 0))
 	require.NoError(t, repo.MarkDispatched(ctx, []int64{r.Id}))
 	got, err := repo.Get(ctx, r.Id)
 	require.NoError(t, err)
 	assert.Equal(t, TaskPhasePending, got.Phase, "pending 行不因阶段不匹配的迁移而改变")
 	assert.Equal(t, TaskOutcomeUnset, got.Outcome)
 
-	claimed, err := repo.Claim(ctx, r.Id, "node-1")
+	_, claimed, err := repo.Claim(ctx, r.Id, "node-1")
 	require.NoError(t, err)
 	require.True(t, claimed)
-	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, ""))
-	require.NoError(t, repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "")) // 重复回写
+	applied, err = repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "", 1)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	applied, err = repo.MarkTerminal(ctx, r.Id, TaskOutcomeSucceeded, "", 1) // 重复回写
+	require.NoError(t, err)
+	assert.False(t, applied)
 
 	for _, op := range []string{"mark_terminal", "requeue", "mark_dispatched"} {
 		assert.Contains(t, logs.String(), `msg="states: phase transition skipped" operation=`+op,
@@ -278,13 +301,13 @@ func TestRepoInflight(t *testing.T) {
 	// pending 与 terminal 不在途；dispatching/dispatched 在途
 	r1, err := repo.Create(ctx, row("echo", ""))
 	require.NoError(t, err)
-	claimed, err := repo.Claim(ctx, r1.Id, "node-1")
+	_, claimed, err := repo.Claim(ctx, r1.Id, "node-1")
 	require.NoError(t, err)
 	assert.True(t, claimed)
 
 	r2, err := repo.Create(ctx, row("echo", ""))
 	require.NoError(t, err)
-	claimed, err = repo.Claim(ctx, r2.Id, "node-1")
+	_, claimed, err = repo.Claim(ctx, r2.Id, "node-1")
 	require.NoError(t, err)
 	assert.True(t, claimed)
 	require.NoError(t, repo.MarkDispatched(ctx, []int64{r2.Id}))
@@ -320,7 +343,7 @@ func TestRepoInflightOrder(t *testing.T) {
 		r.UpdatedAt = r.CreatedAt
 		_, err := repo.Create(ctx, r)
 		require.NoError(t, err)
-		ok, err := repo.Claim(ctx, r.Id, "node-1")
+		_, ok, err := repo.Claim(ctx, r.Id, "node-1")
 		require.NoError(t, err)
 		assert.True(t, ok)
 		ids = append(ids, r.Id)

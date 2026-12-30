@@ -38,14 +38,22 @@ func InitializeRuntime(cfg Config, nodeID string) (*Runtime, error) {
 		return nil, err
 	}
 	reconciler := provideReconciler(taskPersistentRepo, server, ledger, publisher, cfg)
+	producer := provideCompletionProducer(universalClient, nodeID)
+	handler := provideCompletionHandler(taskPersistentRepo, ledger)
+	consumer := provideCompletionConsumer(universalClient, nodeID, handler)
+	controlPlane := provideControlPlane(reconciler, consumer)
+	roleWatcher := provideRoleWatcher(dispatcher, controlPlane, nodeID)
 	runtime := &Runtime{
-		Repo:          taskPersistentRepo,
-		Registry:      registry,
-		Server:        server,
-		Listener:      listener,
-		CronScheduler: cronScheduler,
-		Reconciler:    reconciler,
-		Redis:         universalClient,
+		Repo:               taskPersistentRepo,
+		Registry:           registry,
+		Server:             server,
+		Listener:           listener,
+		CronScheduler:      cronScheduler,
+		Reconciler:         reconciler,
+		Redis:              universalClient,
+		Dispatcher:         dispatcher,
+		CompletionProducer: producer,
+		RoleWatcher:        roleWatcher,
 	}
 	return runtime, nil
 }

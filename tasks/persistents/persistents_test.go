@@ -68,17 +68,18 @@ func (r *fakeRepo) ClaimPending(context.Context, *states.TaskPersistentClaim) ([
 	return nil, nil
 }
 
-func (r *fakeRepo) Claim(_ context.Context, id int64, node string) (bool, error) {
+func (r *fakeRepo) Claim(_ context.Context, id int64, node string) (int64, bool, error) {
 	row, ok := r.rows[id]
 	if !ok {
-		return false, states.ErrTaskNotFound
+		return 0, false, states.ErrTaskNotFound
 	}
 	if row.Phase != states.TaskPhasePending {
-		return false, nil
+		return 0, false, nil
 	}
 	row.Phase = states.TaskPhaseDispatching
 	row.ClaimedNode = node
-	return true, nil
+	row.ExecVersion++
+	return row.ExecVersion, true, nil
 }
 
 func (r *fakeRepo) MarkDispatched(_ context.Context, ids []int64) error {
@@ -90,18 +91,21 @@ func (r *fakeRepo) MarkDispatched(_ context.Context, ids []int64) error {
 	return nil
 }
 
-func (r *fakeRepo) MarkTerminal(_ context.Context, id int64, outcome states.TaskOutcome, summary string) error {
+func (r *fakeRepo) MarkTerminal(_ context.Context, id int64, outcome states.TaskOutcome, summary string, version int64) (bool, error) {
 	if row, ok := r.rows[id]; ok &&
+		row.ExecVersion == version &&
 		(row.Phase == states.TaskPhaseDispatching || row.Phase == states.TaskPhaseDispatched) {
 		row.Phase = states.TaskPhaseTerminal
 		row.Outcome = outcome
 		row.ErrorSummary = summary
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
-func (r *fakeRepo) Requeue(_ context.Context, id int64) error {
+func (r *fakeRepo) Requeue(_ context.Context, id int64, version int64) error {
 	if row, ok := r.rows[id]; ok &&
+		row.ExecVersion == version &&
 		(row.Phase == states.TaskPhaseDispatching || row.Phase == states.TaskPhaseDispatched) {
 		row.Phase = states.TaskPhasePending
 	}

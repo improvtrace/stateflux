@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/improvtrace/stateflux/completion"
 	"github.com/improvtrace/stateflux/dispatch"
 	"github.com/improvtrace/stateflux/queue"
 	"github.com/improvtrace/stateflux/states"
@@ -48,9 +50,10 @@ type Config struct {
 
 // Run 装配并运行调度器，阻塞直到 ctx 取消。组件构建经 wire 完成
 // （InitializeRuntime），本函数只做生命周期编排。启动顺序：装配（先经 dm
-// 确认本节点 ID）→ 首轮对账（先于一切发布：消化崩溃残留，把重启/停止前未
-// 执行完的任务重新 dispatch 到任务队列）→ worker → 事件循环/定时/对账；
-// 退出顺序：ctx 取消 → 各循环退出 → Shutdown 停 worker。
+// 确认本节点 ID）→ 完成事件通道 → 首次角色判定（LEADER 即先跑接管恢复
+// 对账，先于一切发布与执行；其余角色 standby，只跑执行面）→ worker →
+// 事件循环/定时/角色轮询；退出顺序：ctx 取消 → 各循环退出（角色轮询退出时
+// 停止控制面）→ Shutdown 停 worker。
 func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		slog.Error("schedule: invalid runtime config", "error", err)
@@ -59,10 +62,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.ClusterDiscoverer == nil {
 		return errors.New("schedule: ClusterDiscoverer is required")
 	}
-	nodeID, err := dispatch.LocalNodeID(ctx, cfg.ClusterDiscoverer)
+	discovered, err := dispatch.DiscoverClusterNodes(ctx, cfg.ClusterDiscoverer)
 	if err != nil {
 		slog.Error("schedule: failed to resolve local node id", "error", err)
 		return err
+	}
+	nodeID := discovered.LocalID
+	// 启动即输出集群信息：先一行概要，再逐节点一行（按 ID 排序，本节点带
+	// local 标记），与其他日志同风格。
+	slog.Info("schedule: cluster nodes discovered",
+		"node", nodeID, "nodes", len(discovered.Nodes), "online", countOnline(discovered.Nodes))
+	nodes := slices.Clone(discovered.Nodes)
+	slices.SortFunc(nodes, func(a, b dispatch.Node) int { return strings.Compare(a.Id, b.Id) })
+	for _, n := range nodes {
+		slog.Info("schedule: cluster node",
+			"node", n.Id, "name", n.Name, "role", n.Role,
+			"online", n.Online, "ip", n.Ip, "local", n.Id == nodeID)
 	}
 	slog.Info("schedule: assembling runtime",
 		"node", nodeID,
@@ -94,15 +109,25 @@ func Run(ctx context.Context, cfg Config) error {
 		slog.Debug("schedule: disabled tasks registered but not scheduled", "resources", disabled)
 	}
 
-	if err := rt.Server.RegisterTasks(handlers(ctx, rt.Repo, rt.Registry)); err != nil {
+	// 完成事件：worker 的任务终态经 Stream 送控制面落表（执行面不再写集群
+	// 事实源，通道见 completion 包）。
+	rt.Server.SetCompletionListener(rt.CompletionProducer.OnCompletion)
+
+	if err := rt.Server.RegisterTasks(handlers(ctx, rt.Registry)); err != nil {
 		return fmt.Errorf("schedule: register handlers: %w", err)
 	}
 	slog.Debug("schedule: task handlers registered", "resources", resourceNames(specs))
 
-	// 首轮对账先于一切发布
-	slog.Info("schedule: initial reconciliation started")
-	rt.Reconciler.ReconcileOnce(ctx)
-	slog.Info("schedule: initial reconciliation finished")
+	// 首次角色判定先于 worker 启动：LEADER 即在启动路径上启动控制面——首轮
+	// 对账（接管恢复）先于一切发布与执行；其余角色 standby，只跑执行面。
+	rt.RoleWatcher.Poll(ctx)
+	// 控制面 gauge 启动即落序列（与 up / *_up 的契约一致）：standby 记 0，
+	// 活跃由 ControlPlane.Start 置 1；之后的翻转随角色切换由启停路径维护。
+	cpActive := int64(0)
+	if rt.RoleWatcher.Active() {
+		cpActive = 1
+	}
+	telemetry.I().ControlPlaneActive.Record(ctx, cpActive)
 
 	if err := launchWorkers(ctx, rt.Server, rt.Registry, nodeID); err != nil {
 		return err
@@ -116,9 +141,10 @@ func Run(ctx context.Context, cfg Config) error {
 	var wg sync.WaitGroup
 	start(&wg, func() error { return rt.Listener.Run(runCtx) })
 	start(&wg, func() error { return rt.CronScheduler.Run(runCtx) })
-	start(&wg, func() error { return rt.Reconciler.Run(runCtx) })
+	start(&wg, func() error { return rt.RoleWatcher.Run(runCtx) })
 	start(&wg, func() error { sampleQueues(runCtx, rt.Redis, rt.Repo, rt.Registry, nodeID); return nil })
-	slog.Info("schedule: scheduler running", "node", nodeID, "resources", len(specs))
+	slog.Info("schedule: scheduler running", "node", nodeID, "resources", len(specs),
+		"control_plane", rt.RoleWatcher.Active())
 
 	// 进程身份与存活（runtime.md：启动置一次，正常停机前置 0）；计数器
 	// 预登记 0，让「无 tick」类告警从启动即可评估
@@ -220,6 +246,17 @@ func resourceNames(specs []*tasks.TaskSpec) []string {
 	return names
 }
 
+// countOnline 统计在线节点数，供启动日志的集群概要。
+func countOnline(nodes []dispatch.Node) int {
+	n := 0
+	for _, node := range nodes {
+		if node.Online {
+			n++
+		}
+	}
+	return n
+}
+
 // disabledResources 返回已注册但未启用（TaskSpec.Enabled=false）的资源名，
 // 按字典序。
 func disabledResources(reg *tasks.Registry) []string {
@@ -289,12 +326,11 @@ func launchWorkers(ctx context.Context, server *queue.Server, reg *tasks.Registr
 	return nil
 }
 
-// handlers 把注册的业务 handler 包装成带终态回写的版本：执行成功即回写
-// succeeded；失败不内联回写——queue 可能仍在重试，失败终态由对账按
-// backend 状态收敛。回写用脱离取消的 ctx，保证停机时不丢最后一次成功回写。
-// 断言成立由 TaskSpec.Validate 的签名约定保证。
-func handlers(ctx context.Context, repo states.TaskPersistentRepo, reg *tasks.Registry) map[string]any {
-	wctx := context.WithoutCancel(ctx)
+// handlers 把注册的业务 handler 包装成带执行观测的版本：执行日志与指标。
+// 终态不再由此回写——worker 执行完由 queue 的完成监听器发完成事件，控制面
+// 落表（completions.go）；失败终态由对账按 backend 状态收敛。断言成立由
+// TaskSpec.Validate 的签名约定保证。
+func handlers(ctx context.Context, reg *tasks.Registry) map[string]any {
 	specs := reg.Enabled() // 禁用任务不注册 handler（worker 也不启动，见 launchWorkers）
 	out := make(map[string]any, len(specs))
 	for _, ts := range specs {
@@ -318,22 +354,9 @@ func handlers(ctx context.Context, repo states.TaskPersistentRepo, reg *tasks.Re
 					"duration_ms", elapsed.Milliseconds())
 			}
 			res := metric.WithAttributes(resAttr(resource), attribute.String(telemetry.LabelResult, result))
-			m.TaskExecutionsTotal.Add(wctx, 1, res)
-			m.TaskExecutionSeconds.Record(wctx, elapsed.Seconds(), res)
-			if err != nil {
-				return err
-			}
-			if taskID != 0 {
-				if werr := repo.MarkTerminal(wctx, taskID, states.TaskOutcomeSucceeded, ""); werr != nil {
-					m.TaskWritebackErrorsTotal.Add(wctx, 1, metric.WithAttributes(resAttr(resource)))
-					slog.Error("schedule: failed to mark task succeeded", "resource", resource, "task_id", taskID, "error", werr)
-				} else {
-					m.TaskRowsTerminalTotal.Add(wctx, 1, metric.WithAttributes(
-						resAttr(resource), attribute.String(telemetry.LabelOutcome, "succeeded")))
-					slog.Debug("schedule: task marked succeeded", "resource", resource, "task_id", taskID)
-				}
-			}
-			return nil
+			m.TaskExecutionsTotal.Add(ctx, 1, res)
+			m.TaskExecutionSeconds.Record(ctx, elapsed.Seconds(), res)
+			return err
 		}
 	}
 	return out
@@ -357,21 +380,30 @@ var ProviderSet = wire.NewSet(
 	providePublisher,
 	provideCronScheduler,
 	provideReconciler,
+	provideCompletionProducer,
+	provideCompletionHandler,
+	provideCompletionConsumer,
+	provideControlPlane,
+	provideRoleWatcher,
 	// 持久化转发通道：persistents.Forwarder 经 Publisher 接口重新发布内层
 	// Signature，接口绑定到 dispatch.Dispatcher。
 	wire.Bind(new(persistents.Publisher), new(*dispatch.Dispatcher)),
 )
 
 // Runtime 是 wire 装配出的调度器组件集，生命周期由 Run 编排。Redis 是共享
-// 客户端（队列/水位/账本/定时锁共用），供运行期指标采样（队列积压等）。
+// 客户端（队列/账本/探活/完成事件通道共用），供运行期指标采样（队列积压
+// 等）。Reconciler 归控制面（RoleWatcher 驱动启停），保留字段供诊断与测试。
 type Runtime struct {
-	Repo          states.TaskPersistentRepo
-	Registry      *tasks.Registry
-	Server        *queue.Server
-	Listener      *Listener
-	CronScheduler *CronScheduler
-	Reconciler    *states.Reconciler
-	Redis         redis.UniversalClient
+	Repo               states.TaskPersistentRepo
+	Registry           *tasks.Registry
+	Server             *queue.Server
+	Listener           *Listener
+	CronScheduler      *CronScheduler
+	Reconciler         *states.Reconciler
+	Redis              redis.UniversalClient
+	Dispatcher         *dispatch.Dispatcher
+	CompletionProducer *completion.Producer
+	RoleWatcher        *RoleWatcher
 }
 
 // NewSpecs 汇总任务清单——任务注册的直接维护点：新增任务 = 在 tasks/ 下
@@ -451,4 +483,33 @@ func provideCronScheduler(reg *tasks.Registry, pub *Publisher, disp *dispatch.Di
 // provideReconciler 构造对账器（backend 从 queue server 取）。
 func provideReconciler(repo states.TaskPersistentRepo, server *queue.Server, ledger *states.Ledger, pub *Publisher, cfg Config) *states.Reconciler {
 	return states.NewReconciler(repo, server.GetBackend(), ledger, pub, cfg.ReconcileInterval, 0)
+}
+
+// provideCompletionProducer 构造完成事件生产端（worker 完成钩子的下游，
+// 执行面 → 控制面的终态快路径）。
+func provideCompletionProducer(rdb redis.UniversalClient, nodeID string) *completion.Producer {
+	return completion.NewProducer(rdb, nodeID)
+}
+
+// provideCompletionHandler 构造完成事件的落库处理器（控制面消费的终态写入）。
+func provideCompletionHandler(repo states.TaskPersistentRepo, ledger *states.Ledger) completion.Handler {
+	return newCompletionHandler(repo, ledger)
+}
+
+// provideCompletionConsumer 构造完成事件消费端（控制面成员）。
+func provideCompletionConsumer(rdb redis.UniversalClient, nodeID string, h completion.Handler) *completion.Consumer {
+	return completion.NewConsumer(rdb, nodeID, h, 0)
+}
+
+// provideControlPlane 构造控制面（对账循环 + 完成事件消费，整体启停）。
+func provideControlPlane(reconciler *states.Reconciler, consumer *completion.Consumer) *ControlPlane {
+	return NewControlPlane(reconciler, consumer)
+}
+
+// provideRoleWatcher 构造角色驱动：LocalRole 与本节点 ID 绑定后注入，控制面
+// 随运行时角色启停。
+func provideRoleWatcher(disp *dispatch.Dispatcher, cp *ControlPlane, nodeID string) *RoleWatcher {
+	return NewRoleWatcher(func(ctx context.Context) (string, error) {
+		return disp.LocalRole(ctx, nodeID)
+	}, cp, 0)
 }
