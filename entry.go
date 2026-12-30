@@ -121,6 +121,13 @@ func Run(ctx context.Context, cfg Config) error {
 	// 首次角色判定先于 worker 启动：LEADER 即在启动路径上启动控制面——首轮
 	// 对账（接管恢复）先于一切发布与执行；其余角色 standby，只跑执行面。
 	rt.RoleWatcher.Poll(ctx)
+	// 控制面 gauge 启动即落序列（与 up / *_up 的契约一致）：standby 记 0，
+	// 活跃由 ControlPlane.Start 置 1；之后的翻转随角色切换由启停路径维护。
+	cpActive := int64(0)
+	if rt.RoleWatcher.Active() {
+		cpActive = 1
+	}
+	telemetry.I().ControlPlaneActive.Record(ctx, cpActive)
 
 	if err := launchWorkers(ctx, rt.Server, rt.Registry, nodeID); err != nil {
 		return err
