@@ -6,7 +6,12 @@
 
 cron 到点 → listener 分发事件 → CronScheduler 取 factory 批次 → publisher 落表
 发布 → dispatch 按集群节点表路由（queue:<resource>/<node>）→ queue 执行 →
-对账收敛与重派。
+完成事件回流（Redis Stream）由控制面落终态，对账兜底收敛与重派。
+
+角色分工（DESIGN.md D23/D25）：**控制面**（对账、恢复重派、完成事件消费、
+终态落表）只在 LEADER 上运行，随 dm 的运行时角色自动启停（CANDIDATE 热备）；
+**执行面**（worker 消费各自队列、执行 handler）在所有节点常驻，不写集群事实
+源——终态经完成事件回到控制面。
 
 其他节点提交持久化任务只需经 Dispatcher：带 `AttributePersistent` 标记的
 Signature 会被包装成 `persistent_forward` 仅投递到 leader，由 leader 侧
@@ -31,6 +36,7 @@ stateflux/                       # 根包 package schedule：entry（Run + wire 
 │   ├── verify/                  # 运行态验证器（integration 标签）：跑特性测试任务并断言，make verify
 │   └── mock-dm/                 # dm 服务的本地桩（cobra）：按节点数自动生成集群节点表
 ├── config/                      # 配置：config.go + config.conf.example（ini）+ 三节点集群示例（config.conf.leader / candidate / follower）
+├── completion/                  # 完成事件通道：worker 终态 → Redis Stream → 控制面落表
 ├── dispatch/                    # 发布器：节点匹配 + 分节点路由 + 持久化转发
 ├── docs/                        # 设计与决策记录（DESIGN.md）、数据流图（data_flow.svg）与业务任务表示例 schema
 ├── internal/testutil/           # 测试替身：miniredis / SQLite 内存库（queue 与 states 的单元测试）
@@ -80,9 +86,11 @@ socket，`--node-id node-K` 指定该实例的身份），各实例的 `[cluster
 自己的桩。
 
 定时事件只有角色为 LEADER 的节点处理（D11）：CANDIDATE 与 FOLLOWER 照常 tick，
-但事件被忽略（debug 日志 `schedule: cron event ignored`），不生成任务；worker 与
-对账在所有节点照常运行。三节点集群可以直接用 `config/` 下的三份示例配置起起来
-——共用同一套 PostgreSQL / Redis，各自的 dm 桩与指标端口：
+但事件被忽略（debug 日志 `schedule: cron event ignored`），不生成任务。worker
+在所有节点照常运行；对账、恢复重派与终态落表只在 LEADER（控制面，D25），
+CANDIDATE 热备——被 dm 提升后在一个节点表 TTL 内接管。三节点集群可以直接用
+`config/` 下的三份示例配置起起来——共用同一套 Redis，各自的 dm 桩与指标端口
+（PostgreSQL 经代理各指其库：主/备指向中心库，从节点指向本地库，DSN 相同）：
 
 ```sh
 bin/datamigrate --config config/config.conf.leader      # 三个节点共用一个库，迁移一次即可
@@ -94,9 +102,11 @@ bin/stateflux --config config/config.conf.candidate
 bin/stateflux --config config/config.conf.follower
 ```
 
-观察点：只有 node-1 的日志出现 `cron batch processed` / `stateless task dispatched`；
-node-2 / node-3 在 debug 日志里是 `cron event ignored`，`/metrics` 上
-`stateflux_cron_events_ignored_total` 随 tick 增长。
+观察点：只有 node-1 的日志出现 `cron batch processed` / `stateless task
+dispatched` / `completion settled`；node-2 / node-3 在 debug 日志里是
+`cron event ignored`，`/metrics` 上 `stateflux_cron_events_ignored_total` 随
+tick 增长；`sum(stateflux_control_plane_active)` 恒为 1（node-1）。node-3 执行
+的任务同样在秒级落终态（完成事件回流，不由它自己写库）。
 
 配置只来自配置文件（ini）与命令行参数，不读取环境变量；显式给出的参数优先于
 配置文件。完整配置项及说明见 [config/config.conf.example](config/config.conf.example)：

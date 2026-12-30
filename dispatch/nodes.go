@@ -32,9 +32,10 @@ const (
 	AttributeExecVersion = "AttributeExecVersion"
 )
 
-// 节点角色（dm 服务约定的取值）：主 / 备 / 从。RoleLeader 是两处「只有主节点
-// 做」的判定依据：持久化转发只发布给 leader（persistent.go），定时事件只有
-// LEADER 节点处理（根包 scheduler.go）；CANDIDATE 是备用主，FOLLOWER 是从节点。
+// 节点角色（dm 服务约定的取值）：主 / 备 / 从。LEADER 职责：定时事件处理
+// （D11）、控制面（对账/恢复重派/完成事件落表，根包 control.go，随角色启停）、
+// 持久化转发只发布给 leader（persistent.go）；CANDIDATE 是热备（被 dm 提升
+// 后接管控制面），FOLLOWER 是从节点（只跑执行面，永不写集群事实源，D23）。
 const (
 	RoleLeader    = "LEADER"
 	RoleCandidate = "CANDIDATE"

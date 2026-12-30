@@ -19,8 +19,9 @@
 
 - **pending**：已落表，等待认领发布。堆积说明发布通道或数据库有问题。
 - **dispatching**：已认领。卡住说明发布失败未 Requeue 或进程崩溃。
-- **dispatched**：已发布在途。卡住说明执行未回写或 Redis 状态丢失。
-- **terminal**：终态。成功由 handler 包装内联回写，失败由对账按 backend 终态收敛。
+- **dispatched**：已发布在途。卡住说明执行未完成或 Redis 状态丢失。
+- **terminal**：终态。成功经完成事件由控制面落表（快路径，秒级），失败由对账
+  按 backend 终态收敛（兜底，延迟≈对账间隔）。
 
 ## 2. 对账
 
@@ -96,7 +97,7 @@ sum by (stage) (rate(stateflux_reconcile_errors_total[5m]))
 |---|---|---|---|---|
 | `stateflux_task_rows_created_total` | counter / rows | `resource`, `result` | P1 | `Create` 落表结果。`result=created` 为新建，`duplicate` 为幂等键冲突返回已有行（重复 tick 的正常表现）。落表失败计 `db_operations_total{operation="create",result="error"}`。 |
 | `stateflux_task_rows_claimed_total` | counter / rows | `resource` | P1 | `ClaimPending` 认领成功的行数，按行资源计数。与 `publish_rows_claimed_total` 的区别：后者按批次计总量，本指标可按资源拆分。 |
-| `stateflux_task_rows_terminal_total` | counter / rows | `resource`, `outcome` | P1 | 写入终态的行数，`outcome=succeeded/failed/dead`。成功主要来自 handler 内联回写，失败/未知来自对账。 |
+| `stateflux_task_rows_terminal_total` | counter / rows | `resource`, `outcome` | P1 | 写入终态的行数，`outcome=succeeded/failed/dead`。成功主要来自完成事件（控制面按版本落表），失败/未知来自对账。 |
 | `stateflux_task_rows_requeued_total` | counter / rows | `resource`, `reason` | P1 | `Requeue` 回 pending 的行数。`reason=publish_failure`（发布侧组装/投递失败）、`missing_state`（对账查不到终态）或 `backend_state_error`（对账查询 backend 状态失败，保守回 pending）。与 `publish_rows_requeued_total` 互补：前者按行资源，后者按发布批次。 |
 | `stateflux_db_operations_total` | counter / 1 | `operation`, `result` | P0 | `task_persistents` 操作次数与结果。`operation=create/get/claim/mark_dispatched/mark_terminal/requeue/inflight`；`result=ok/error`。 |
 | `stateflux_db_operation_seconds` | histogram / seconds | `operation` | P0 | `task_persistents` 操作耗时。`claim` 含 `FOR UPDATE SKIP LOCKED` 事务，`inflight` 为扫描查询；P95 升高会直接拖慢发布与对账。 |
@@ -132,6 +133,6 @@ sum by (operation) (rate(stateflux_ledger_operations_total{result="error"}[5m]))
 |---|---|---|
 | 数据库错误 | `rate(stateflux_db_operations_total{result="error"}[5m]) > 0` | 调度事实源异常；发布/对账都会受阻 |
 | 认领缓慢 | `histogram_quantile(0.95, sum by (le) (rate(stateflux_db_operation_seconds_bucket{operation="claim"}[5m]))) > 0.5` | 行锁竞争或数据库负载高 |
-| 终态写入停滞 | `rate(stateflux_task_rows_terminal_total[5m]) == 0 and rate(stateflux_task_rows_claimed_total[5m]) > 0` | 任务被认领但无一到达终态：检查执行与回写 |
+| 终态写入停滞 | `rate(stateflux_task_rows_terminal_total[5m]) == 0 and rate(stateflux_task_rows_claimed_total[5m]) > 0` | 任务被认领但无一到达终态：检查控制面是否活跃与完成事件通道 |
 | 重派激增 | `sum(rate(stateflux_task_rows_requeued_total[5m])) > 1` | 发布或 Redis 状态持续失败 |
 | 账本错误 | `rate(stateflux_ledger_operations_total{result="error"}[5m]) > 0` | Redis 账本异常（非阻断，但影响追踪） |
