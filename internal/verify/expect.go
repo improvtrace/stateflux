@@ -72,15 +72,17 @@ var errorMetrics = []string{
 	telemetry.DispatchErrorsTotal,
 	telemetry.ReconcileErrorsTotal,
 	telemetry.ReconcileRowsTimedOutTotal,
-	telemetry.TaskWritebackErrorsTotal,
+	telemetry.CompletionEventErrorsTotal,
 	telemetry.WorkerErrorsTotal,
 }
 
-// upGauges 是应为 1 的探活 gauge：进程自身与两个依赖。
+// upGauges 是应为 1 的探活 gauge：进程自身、两个依赖与控制面（单节点运行
+// 即 node-1 = LEADER，控制面必须在本进程活跃）。
 var upGauges = []struct{ name, metric string }{
 	{"process", telemetry.Up},
 	{"redis", telemetry.RedisUp},
 	{"postgresql", telemetry.PostgresUp},
+	{"control plane", telemetry.ControlPlaneActive},
 }
 
 // Evaluate 按期望表检查一次抓取：每个任务一项结果（tick 数与执行数，含

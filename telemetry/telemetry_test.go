@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMetricsEndpointContract 契约回归：Setup 后记录全部 61 个仪器，抓取
+// TestMetricsEndpointContract 契约回归：Setup 后记录全部 64 个仪器，抓取
 // /metrics，断言导出名与 catalog 契约名逐一相等（UnderscoreEscapingWithout
 // Suffixes：不做单位/类型后缀追加；直方图按 name_bucket 系列核对）。本测试
 // 必须先于本包内任何 I() 调用（仪器惰性绑定全局 provider）。
@@ -23,7 +23,7 @@ func TestMetricsEndpointContract(t *testing.T) {
 	defer func() { _ = tel.Shutdown(ctx) }()
 	require.NotEmpty(t, tel.Addr(), "端点地址为空")
 
-	// 每种仪器类型至少记录一次，覆盖全部 61 个
+	// 每种仪器类型至少记录一次，覆盖全部 64 个
 	recordAllInstruments(ctx)
 
 	resp, err := http.Get("http://" + tel.Addr() + "/metrics")
@@ -104,7 +104,6 @@ func recordAllInstruments(ctx context.Context) {
 	m.ReconcileBackendStateSeconds.Record(ctx, 0.1)
 	m.TaskExecutionsTotal.Add(ctx, 1)
 	m.TaskExecutionSeconds.Record(ctx, 0.1)
-	m.TaskWritebackErrorsTotal.Add(ctx, 1)
 	m.Workers.Record(ctx, 1)
 	m.WorkerConcurrency.Record(ctx, 1)
 	m.WorkerErrorsTotal.Add(ctx, 1)
@@ -122,6 +121,10 @@ func recordAllInstruments(ctx context.Context) {
 	m.DBOperationsTotal.Add(ctx, 1)
 	m.DBOperationSeconds.Record(ctx, 0.1)
 	m.LedgerOperationsTotal.Add(ctx, 1)
+	m.CompletionEventsEmittedTotal.Add(ctx, 1)
+	m.CompletionEventErrorsTotal.Add(ctx, 1)
+	m.CompletionEventsStaleTotal.Add(ctx, 1)
+	m.ControlPlaneActive.Record(ctx, 1)
 }
 
 // hasSeries 判断是否出现与 line 完全一致（含值）的系列行。

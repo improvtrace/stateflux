@@ -27,6 +27,9 @@ const (
 	AttributeTargetNode  = "AttributeTargetNode"  // 用户指定的节点，次于 ClaimedNode
 	// 散列键：非空时取代 Signature.UUID 作哈希输入（同桶任务落到同一节点）。
 	AttributeHashBucket = "AttributeHashBucket" // 哈希桶（= task_persistents.hash_bucket）
+	// 执行版本：认领时随签名下发的当前执行序号，完成事件回带；终态写入按
+	// 版本条件更新，迟到的旧版本事件（超时重派后的僵尸执行）被拒绝。
+	AttributeExecVersion = "AttributeExecVersion"
 )
 
 // 节点角色（dm 服务约定的取值）：主 / 备 / 从。RoleLeader 是两处「只有主节点
