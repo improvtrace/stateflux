@@ -27,15 +27,16 @@ import (
 // Server is the main Machinery object and stores all configuration
 // All the tasks workers process are registered against the server
 type Server struct {
-	config            *Config
-	registeredTasks   *sync.Map
-	broker            Broker
-	backend           Backend
-	lock              Lock
-	scheduler         *cron.Cron
-	schedulerOnce     sync.Once
-	shutdown          atomic.Bool
-	prePublishHandler func(*Signature)
+	config             *Config
+	registeredTasks    *sync.Map
+	broker             Broker
+	backend            Backend
+	lock               Lock
+	scheduler          *cron.Cron
+	schedulerOnce      sync.Once
+	shutdown           atomic.Bool
+	prePublishHandler  func(*Signature)
+	completionListener CompletionListener
 
 	workersMu  sync.Mutex
 	workers    []*Worker
@@ -865,6 +866,10 @@ func (worker *Worker) taskSucceeded(signature *Signature, taskResults []*TaskRes
 		return fmt.Errorf("Set state to 'success' for task %s returned error: %w", signature.UUID, err)
 	}
 
+	// 终态已写入 backend：触发完成监听器（错误只记日志，不影响任务结果；
+	// 重试路径不触发，见 notifyCompletion）
+	worker.server.notifyCompletion(signature, CompletionSucceeded, nil)
+
 	// Log human readable results of the processed task
 	var debugResults = "[]"
 	results, err := ReflectTaskResults(taskResults)
@@ -999,6 +1004,9 @@ func (worker *Worker) taskFailed(signature *Signature, taskErr error) error {
 	if err := worker.server.GetBackend().SetStateFailure(context.Background(), signature, taskErr.Error()); err != nil {
 		return fmt.Errorf("Set state to 'failure' for task %s returned error: %w", signature.UUID, err)
 	}
+
+	// 终态已写入 backend：触发完成监听器（重试预算耗尽才走到这里）
+	worker.server.notifyCompletion(signature, CompletionFailed, taskErr)
 
 	if worker.errorHandler != nil {
 		worker.errorHandler(taskErr)
