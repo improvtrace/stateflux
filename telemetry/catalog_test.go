@@ -18,7 +18,7 @@ func TestCatalogIsWellFormed(t *testing.T) {
 		ComponentScheduler: true, ComponentPublisher: true, ComponentDispatch: true,
 		ComponentReconciler: true, ComponentExecution: true, ComponentState: true,
 		ComponentCompletion: true,
-		ComponentRuntime: true,
+		ComponentRuntime:    true,
 	}
 
 	seen := make(map[string]bool)

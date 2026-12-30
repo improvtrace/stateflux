@@ -95,8 +95,7 @@ func TestConsumerHandlesAndAcks(t *testing.T) {
 	require.NoError(t, emit(ctx, rdb, Event{TaskID: 12, UUID: "task_12", Resource: "echo", Outcome: "failed", Error: "x", FinishedAt: time.UnixMilli(2)}))
 
 	rec := &eventRecorder{}
-	c := NewConsumer(rdb, "node-1", rec.handle)
-	c.block = 100 * time.Millisecond // 缩短取消时阻塞读的退出等待
+	c := NewConsumer(rdb, "node-1", rec.handle, 100*time.Millisecond) // 缩短取消时阻塞读的退出等待
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- c.Run(runCtx) }()
@@ -120,7 +119,7 @@ func TestConsumerReprocessesUnacked(t *testing.T) {
 	fail := true
 	rec := &eventRecorder{}
 	rec.fail = &fail
-	c := NewConsumer(rdb, "node-1", rec.handle)
+	c := NewConsumer(rdb, "node-1", rec.handle, 100*time.Millisecond)
 	c.ensureGroup(ctx)
 	c.readBatch(ctx)
 	assert.Equal(t, 0, rec.count(), "handler 失败不记成功")
@@ -143,7 +142,7 @@ func TestConsumerTakeoverStalePending(t *testing.T) {
 	fail := true
 	rec := &eventRecorder{}
 	rec.fail = &fail
-	node1 := NewConsumer(rdb, "node-1", rec.handle)
+	node1 := NewConsumer(rdb, "node-1", rec.handle, 100*time.Millisecond)
 	node1.ensureGroup(ctx)
 	node1.readBatch(ctx)
 	require.Equal(t, 1, pendingCount(t, ctx, rdb))
@@ -151,8 +150,7 @@ func TestConsumerTakeoverStalePending(t *testing.T) {
 	// 时钟推进越过接管阈值，node-2（控制面接管方）XAUTOCLAIM 接到并处理。
 	// miniredis 的 FastForward 只推进 TTL，pending 的 idle 判定走 SetTime。
 	s.SetTime(time.Now().Add(2 * time.Minute))
-	node2 := NewConsumer(rdb, "node-2", rec.handle)
-	node2.block = 100 * time.Millisecond // 缩短取消时阻塞读的退出等待
+	node2 := NewConsumer(rdb, "node-2", rec.handle, 100*time.Millisecond)
 	rec.fail = nil
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)

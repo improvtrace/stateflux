@@ -46,11 +46,17 @@ type Event struct {
 	UUID        string    // 执行签名 UUID（= task_<id>，诊断用）
 	Resource    string    // 任务资源名
 	ExecVersion int64     // 执行版本（认领时递增；0 = 未启用版本校验）
-	Outcome     string    // 终态类别：succeeded / failed
+	Outcome     string    // 终态类别：OutcomeSucceeded / OutcomeFailed
 	Error       string    // 失败信息，成功为空
 	Node        string    // 执行节点 ID（诊断用）
 	FinishedAt  time.Time // 终态写入时刻
 }
+
+// 终态类别（与 queue.CompletionOutcome 的取值一致）。
+const (
+	OutcomeSucceeded = "succeeded"
+	OutcomeFailed    = "failed"
+)
 
 // Encode 把事件编码为 stream 字段集。
 func Encode(e Event) map[string]any {

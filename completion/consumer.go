@@ -38,12 +38,15 @@ type Consumer struct {
 	rdb      redis.UniversalClient
 	consumer string
 	handle   Handler
-	block    time.Duration // XREADGROUP 阻塞时长（缺省 readBlock；测试可调短）
+	block    time.Duration // XREADGROUP 阻塞时长
 }
 
-// NewConsumer 构造消费端。
-func NewConsumer(rdb redis.UniversalClient, consumer string, handle Handler) *Consumer {
-	return &Consumer{rdb: rdb, consumer: consumer, handle: handle, block: readBlock}
+// NewConsumer 构造消费端。block <=0 取缺省 readBlock；测试可给短值加快退出。
+func NewConsumer(rdb redis.UniversalClient, consumer string, handle Handler, block time.Duration) *Consumer {
+	if block <= 0 {
+		block = readBlock
+	}
+	return &Consumer{rdb: rdb, consumer: consumer, handle: handle, block: block}
 }
 
 // Run 消费完成事件直到 ctx 取消。阻塞读（BLOCK 5s）让取消在一个读周期内

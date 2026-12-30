@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/improvtrace/stateflux/completion"
 	"github.com/improvtrace/stateflux/dispatch"
 	"github.com/improvtrace/stateflux/internal/testutil"
 	"github.com/improvtrace/stateflux/states"
@@ -20,21 +21,19 @@ import (
 	"github.com/improvtrace/stateflux/telemetry"
 )
 
-// TestHandlersWriteBack 断言 handler 包装的终态回写：执行成功即回写
-// succeeded，且回写不随业务 ctx 取消（停机时不丢最后一次成功回写）；执行
-// 失败不回写（失败终态由对账收敛）；无状态直发（taskID=0）没有表行可回写。
+// TestHandlersNoWriteBack 断言 handler 包装不再触碰任务表：终态由控制面经
+// 完成事件落表，执行面只剩执行日志与指标。成功/失败/无表行（taskID=0）三种
+// 情形下 repo 的任何方法都未被调用（fakeRepo 未覆写的方法被调用即 panic）。
 // handler 以注册名入表。
-func TestHandlersWriteBack(t *testing.T) {
+func TestHandlersNoWriteBack(t *testing.T) {
 	logs := captureLogs(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // 业务 ctx 已取消：回写仍须成功
 	repo := &fakeRepo{}
 	reg := newReg(t,
 		testSpec("ok", nil),
 		testSpec("bad", func(s *tasks.TaskSpec) { s.Handler = failHandler }),
 		testSpec("alias", func(s *tasks.TaskSpec) { s.SignatureName = "alias_handler" }),
 	)
-	out := handlers(ctx, repo, reg)
+	out := handlers(context.Background(), reg)
 	require.Len(t, out, 3)
 	assert.Contains(t, out, "alias_handler", "按 handler 注册名入表")
 	wrapped := func(name string) func(string, int64) error {
@@ -44,22 +43,38 @@ func TestHandlersWriteBack(t *testing.T) {
 	require.NoError(t, wrapped("ok")("{}", 42))
 	assert.EqualError(t, wrapped("bad")("{}", 43), "boom")
 	require.NoError(t, wrapped("alias_handler")("{}", 0))
-	require.Len(t, repo.terminal, 1, "只有执行成功且有表行的任务回写终态")
-	assert.Equal(t, terminalWrite{id: 42, outcome: states.TaskOutcomeSucceeded}, repo.terminal[0])
-	assert.NoError(t, repo.ctxs[0].Err(), "回写使用脱离取消的 ctx")
+	assert.Empty(t, repo.terminal, "执行面不写终态：任何角色的节点都执行任务，但落表只在控制面")
 	assert.Contains(t, logs(), `msg="schedule: task execution succeeded" resource=ok task_id=42`)
 	assert.Contains(t, logs(), `msg="schedule: task execution failed" resource=bad task_id=43`)
 }
 
-// TestHandlersWriteBackError 断言终态回写失败不改变 handler 的返回：任务
-// 已执行成功，回写失败只记错误并计数，由对账按 backend 终态补齐。
-func TestHandlersWriteBackError(t *testing.T) {
-	logs := captureLogs(t)
-	repo := &fakeRepo{failTerminal: errors.New("db down")}
-	out := handlers(context.Background(), repo, newReg(t, testSpec("ok", nil)))
-	require.NoError(t, out["ok"].(func(string, int64) error)("{}", 7))
-	assert.Len(t, repo.terminal, 1)
-	assert.Contains(t, logs(), "failed to mark task succeeded")
+// TestCompletionHandler 断言完成事件的落库处理：按事件终态落表、清账本、
+// 计数；未知终态类别报错（事件留在 pending 重投）；落表失败返回错误交由
+// 消费端按 stage=handle 计数。
+func TestCompletionHandler(t *testing.T) {
+	repo := &fakeRepo{}
+	ledger := states.NewLedger(testutil.Miniredis(t), "")
+	handle := newCompletionHandler(repo, ledger)
+	ctx := context.Background()
+
+	require.NoError(t, handle(ctx, completion.Event{
+		TaskID: 42, Resource: "ok", Outcome: completion.OutcomeSucceeded, FinishedAt: time.Now(),
+	}))
+	require.Len(t, repo.terminal, 1)
+	assert.Equal(t, terminalWrite{id: 42, outcome: states.TaskOutcomeSucceeded}, repo.terminal[0])
+
+	require.NoError(t, handle(ctx, completion.Event{
+		TaskID: 43, Resource: "bad", Outcome: completion.OutcomeFailed, Error: "boom", FinishedAt: time.Now(),
+	}))
+	assert.Equal(t, terminalWrite{id: 43, outcome: states.TaskOutcomeFailed, summary: "boom"}, repo.terminal[1])
+
+	err := handle(ctx, completion.Event{TaskID: 44, Outcome: "weird", FinishedAt: time.Now()})
+	assert.ErrorContains(t, err, "unknown completion outcome")
+
+	repo.failTerminal = errors.New("db down")
+	assert.ErrorContains(t, handle(ctx, completion.Event{
+		TaskID: 45, Outcome: completion.OutcomeSucceeded, FinishedAt: time.Now(),
+	}), "db down", "落表失败返回错误，事件留在 pending")
 }
 
 // TestConfigValidate 断言组装参数的必填项。
