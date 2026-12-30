@@ -104,13 +104,13 @@ func (r *fakeRepo) MarkDispatched(_ context.Context, ids []int64) error {
 	return r.failConfirm
 }
 
-func (r *fakeRepo) MarkTerminal(ctx context.Context, id int64, outcome states.TaskOutcome, summary string) error {
+func (r *fakeRepo) MarkTerminal(ctx context.Context, id int64, outcome states.TaskOutcome, summary string, _ int64) (bool, error) {
 	r.terminal = append(r.terminal, terminalWrite{id: id, outcome: outcome, summary: summary})
 	r.ctxs = append(r.ctxs, ctx)
-	return r.failTerminal
+	return true, r.failTerminal
 }
 
-func (r *fakeRepo) Requeue(_ context.Context, id int64) error {
+func (r *fakeRepo) Requeue(_ context.Context, id int64, _ int64) error {
 	r.requeued = append(r.requeued, id)
 	return r.failRequeue
 }

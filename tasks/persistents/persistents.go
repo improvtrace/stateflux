@@ -100,7 +100,7 @@ func (f *Forwarder) Handle(payload string, _ int64) error {
 			"task_id", row.Id, "resource", row.Resource, "phase", row.Phase)
 		return nil
 	}
-	claimed, err := f.repo.Claim(ctx, row.Id, f.node)
+	version, claimed, err := f.repo.Claim(ctx, row.Id, f.node)
 	if err != nil {
 		return fmt.Errorf("persistents: claim task %d: %w", row.Id, err)
 	}
@@ -110,12 +110,14 @@ func (f *Forwarder) Handle(payload string, _ int64) error {
 		return nil
 	}
 	// 执行侧协议：UUID/第二 Arg 必须与表行一致（对账按 task_{id} 查执行状态，
-	// 成功回写按第二 Arg 落终态）
+	// 成功回写按第二 Arg 落终态）；执行版本随 header 下发，完成事件回带，
+	// 终态按版本条件落表（迟到的旧执行被拒）
 	sig.UUID = states.SignatureUUID(row.Id)
 	sig.Args[1] = queue.Arg{Type: "int64", Value: row.Id}
+	sig.Headers[dispatch.AttributeExecVersion] = strconv.FormatInt(version, 10)
 	result, err := f.pub.Dispatch(ctx, sig)
 	if err != nil {
-		if rerr := f.repo.Requeue(ctx, row.Id); rerr != nil {
+		if rerr := f.repo.Requeue(ctx, row.Id, version); rerr != nil {
 			slog.Error("persistents: failed to requeue task after dispatch failure",
 				"task_id", row.Id, "error", rerr)
 		}

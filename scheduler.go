@@ -497,9 +497,9 @@ func (p *Publisher) dispatchPending(ctx context.Context, resources []string, tri
 }
 
 // requeue 把发布失败的行退回 pending，失败只记日志：对账会在下一轮再次
-// 收敛该行。
+// 收敛该行。按认领到的执行版本条件更新：版本已被推进时忽略（已被重派）。
 func (p *Publisher) requeue(ctx context.Context, row *states.TaskPersistent) {
-	if err := p.repo.Requeue(ctx, row.Id); err != nil {
+	if err := p.repo.Requeue(ctx, row.Id, row.ExecVersion); err != nil {
 		slog.Error("schedule: failed to requeue task",
 			"task_id", row.Id, "resource", row.Resource, "error", err)
 		return
@@ -544,7 +544,9 @@ func (p *Publisher) signature(row *states.TaskPersistent) (*queue.Signature, err
 //   - AttributeClaimedNode / AttributeTargetNode：行的 claimed_node / node，
 //     dispatch 选点时优先匹配，claimed 高于 target。注意 claimed_node 目前由
 //     ClaimPending 在认领时写入本发布节点的 ID，尚不记录选定的执行节点；
-//   - AttributeHashBucket：行的 hash_bucket（0 = 不限，不写），作散列键。
+//   - AttributeHashBucket：行的 hash_bucket（0 = 不限，不写），作散列键；
+//   - AttributeExecVersion：行的执行版本（认领时递增，>0 才写），完成事件
+//     回带后终态按版本条件落表。
 func attributeHeaders(row *states.TaskPersistent) (queue.Headers, error) {
 	h := queue.Headers{dispatch.AttributeResource: row.Resource}
 	if row.Vpc != "" {
@@ -565,6 +567,9 @@ func attributeHeaders(row *states.TaskPersistent) (queue.Headers, error) {
 	}
 	if row.HashBucket > 0 {
 		h[dispatch.AttributeHashBucket] = strconv.Itoa(int(row.HashBucket))
+	}
+	if row.ExecVersion > 0 {
+		h[dispatch.AttributeExecVersion] = strconv.FormatInt(row.ExecVersion, 10)
 	}
 	return h, nil
 }

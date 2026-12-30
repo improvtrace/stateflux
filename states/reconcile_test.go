@@ -94,7 +94,7 @@ func TestReconcileSettlesSucceeded(t *testing.T) {
 	ctx := context.Background()
 
 	h.seedRow(t, 3001, func(ctx context.Context, id int64) {
-		ok, err := h.repo.Claim(ctx, id, "node-1")
+		_, ok, err := h.repo.Claim(ctx, id, "node-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.NoError(t, h.repo.MarkDispatched(ctx, []int64{id}))
@@ -119,7 +119,7 @@ func TestReconcileSettlesFailed(t *testing.T) {
 	ctx := context.Background()
 
 	h.seedRow(t, 3002, func(ctx context.Context, id int64) {
-		ok, err := h.repo.Claim(ctx, id, "node-1")
+		_, ok, err := h.repo.Claim(ctx, id, "node-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.NoError(t, h.backend.SetStateFailure(ctx, &queue.Signature{UUID: SignatureUUID(id)}, "boom: division by zero"))
@@ -139,7 +139,7 @@ func TestReconcileRequeuesMissingState(t *testing.T) {
 
 	// backend 无记录（Redis 丢失）：回 pending，由恢复通道重派
 	h.seedRow(t, 3003, func(ctx context.Context, id int64) {
-		ok, err := h.repo.Claim(ctx, id, "node-1")
+		_, ok, err := h.repo.Claim(ctx, id, "node-1")
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.NoError(t, h.repo.MarkDispatched(ctx, []int64{id}))
@@ -163,7 +163,7 @@ func TestReconcileRequeuesOnBackendError(t *testing.T) {
 	rw.Id = 3004
 	created, err := repo.Create(ctx, rw)
 	require.NoError(t, err)
-	ok, err := repo.Claim(ctx, created.Id, "node-1")
+	_, ok, err := repo.Claim(ctx, created.Id, "node-1")
 	require.NoError(t, err)
 	require.True(t, ok)
 	// 认领刷新过 updated_at，回拨后再对账
@@ -189,7 +189,7 @@ func TestReconcileSkipsFreshRows(t *testing.T) {
 	r.Id = 3005
 	created, err := h.repo.Create(ctx, r)
 	require.NoError(t, err)
-	ok, err := h.repo.Claim(ctx, created.Id, "node-1")
+	_, ok, err := h.repo.Claim(ctx, created.Id, "node-1")
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -216,18 +216,18 @@ type failingRepo struct {
 	failRequeue  bool
 }
 
-func (f *failingRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, summary string) error {
+func (f *failingRepo) MarkTerminal(ctx context.Context, id int64, outcome TaskOutcome, summary string, version int64) (bool, error) {
 	if f.failTerminal {
-		return errors.New("db down")
+		return false, errors.New("db down")
 	}
-	return f.TaskPersistentRepo.MarkTerminal(ctx, id, outcome, summary)
+	return f.TaskPersistentRepo.MarkTerminal(ctx, id, outcome, summary, version)
 }
 
-func (f *failingRepo) Requeue(ctx context.Context, id int64) error {
+func (f *failingRepo) Requeue(ctx context.Context, id int64, version int64) error {
 	if f.failRequeue {
 		return errors.New("db down")
 	}
-	return f.TaskPersistentRepo.Requeue(ctx, id)
+	return f.TaskPersistentRepo.Requeue(ctx, id, version)
 }
 
 // selectiveBackend 只对指定 UUID 的状态查询报错，其余交给内层 backend。
@@ -258,7 +258,7 @@ func TestReconcileWriteErrorsAreNonFatal(t *testing.T) {
 	ctx := context.Background()
 	seed := func(id int64) {
 		h.seedRow(t, id, func(ctx context.Context, id int64) {
-			ok, err := h.repo.Claim(ctx, id, "node-1")
+			_, ok, err := h.repo.Claim(ctx, id, "node-1")
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.NoError(t, h.repo.MarkDispatched(ctx, []int64{id}))
