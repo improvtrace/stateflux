@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -33,6 +34,7 @@ import (
 
 	dmpb "github.com/improvtrace/stateflux/api/dm"
 	"github.com/improvtrace/stateflux/config"
+	"github.com/improvtrace/stateflux/dispatch"
 )
 
 func main() {
@@ -54,7 +56,7 @@ func newRootCmd() *cobra.Command {
 		Long: "mock-dm runs a local stand-in for the dm service (device management) that " +
 			"stateflux queries for its cluster node table and its own node ID. It serves " +
 			"ListClusterNodesStatus over a unix socket with a table of N generated online " +
-			"nodes (node-1 … node-N: node-1 is LEADER, the rest FOLLOWER). The response's " +
+			"nodes (node-1 … node-N: node-1 is LEADER, node-2 is CANDIDATE, the rest FOLLOWER). The response's " +
 			"node_id is --node-id: a stateflux instance started against this socket uses it " +
 			"as its own node identity, so run one stub per simulated node (distinct sockets, " +
 			"distinct --node-id) to emulate a multi-node cluster.",
@@ -138,9 +140,13 @@ func printNodeTable(out io.Writer, table *dmpb.ListClusterNodesStatusResponse) {
 	_ = tw.Flush()
 }
 
-// listen 在 unix socket 上监听。路径上残留上次进程未清理的 socket 文件（如被
-// 强杀）时：仍有实例在监听则照常报错，否则删掉残留文件后重试。
+// listen 在 unix socket 上监听。父目录不存在时一并创建（示例配置默认
+// /tmp/pam/dm.sock，机器上通常没有该目录）；路径上残留上次进程未清理的
+// socket 文件（如被强杀）时：仍有实例在监听则照常报错，否则删掉残留文件后重试。
 func listen(address string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(address), 0o755); err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", address, err)
+	}
 	lis, err := net.Listen("unix", address)
 	if err == nil {
 		return lis, nil
@@ -150,7 +156,7 @@ func listen(address string) (net.Listener, error) {
 			return net.Listen("unix", address)
 		}
 	}
-	return nil, fmt.Errorf("mock-dm: listen on %s: %w", address, err)
+	return nil, fmt.Errorf("listen on %s: %w", address, err)
 }
 
 // isStaleSocket 判断路径上是否为无人监听的残留 socket 文件：不是 socket（普通
@@ -219,17 +225,22 @@ func (s *dmService) ListClusterNodesStatus(ctx context.Context, _ *emptypb.Empty
 }
 
 // nodeTable 按节点数生成集群节点表（n 须为正，命令入口已校验）：节点 ID 与
-// 名称为 node-1 … node-N，首节点为 LEADER、其余为 FOLLOWER，全部在线。
-// localID 是响应携带的本节点 ID，须在表内——stateflux 以它作为 claimed_node、
-// worker consumerTag 与分节点队列名，不在表内就不会有任何任务被路由到该实例。
+// 名称为 node-1 … node-N，node-1 为 LEADER、node-2 为 CANDIDATE、其余为
+// FOLLOWER，全部在线——正好覆盖 dm 的三种节点角色，--nodes 3 即一个完整的
+// 三节点集群。localID 是响应携带的本节点 ID，须在表内——stateflux 以它作为
+// claimed_node、worker consumerTag 与分节点队列名，不在表内就不会有任何任务
+// 被路由到该实例；定时事件也只有角色为 LEADER 的实例（--node-id node-1）处理。
 func nodeTable(n int, localID string) (*dmpb.ListClusterNodesStatusResponse, error) {
 	nodes := make([]*dmpb.ListClusterNodesStatusResponse_Node, n)
 	found := false
 	for i := range nodes {
 		id := fmt.Sprintf("node-%d", i+1)
-		role := "FOLLOWER"
-		if i == 0 {
-			role = "LEADER"
+		role := dispatch.RoleFollower
+		switch i {
+		case 0:
+			role = dispatch.RoleLeader
+		case 1:
+			role = dispatch.RoleCandidate
 		}
 		nodes[i] = &dmpb.ListClusterNodesStatusResponse_Node{
 			Id:         id,

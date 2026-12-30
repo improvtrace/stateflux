@@ -8,9 +8,21 @@ import (
 	"strings"
 )
 
-// shutdownMsg 是调度器开始停机的日志（schedule.Run）；其后的 WARN 属于正常
-// 停机流程（queue 框架的 "waiting for running tasks…" 等）。
-const shutdownMsg = "schedule: shutdown initiated"
+// isShutdownMsg 报告是否为停机流程的日志。停机由两处并发记录：queue 框架的
+// 信号处理器收到 SIGINT 就打 WARN（signal received / waiting for running
+// tasks…），调度器的 schedule.Run 稍后才记 "schedule: shutdown initiated"——
+// 两者的先后顺序不固定。停机边界取最早出现的任一条，其后的 WARN 都属于正常
+// 停机流程。
+func isShutdownMsg(msg string) bool {
+	switch msg {
+	case "schedule: shutdown initiated",
+		"signal received",
+		"waiting for running tasks to finish before shutting down",
+		"stop channel closed":
+		return true
+	}
+	return false
+}
 
 // LogEntry 是一行 JSON 日志（slog JSON handler 的输出）：level 与 msg 之外
 // 的键统一放进 Fields。
@@ -83,11 +95,12 @@ func ParseLogs(r io.Reader) (entries []LogEntry, skipped int, err error) {
 }
 
 // PreShutdownIssues 返回开始停机之前的 WARN / ERROR：运行期间的任何告警
-// 都不符合预期。没有停机日志时（进程被强杀），全部日志都算停机前。
+// 都不符合预期。停机边界是最早出现的停机日志（见 isShutdownMsg）。没有停机
+// 日志时（进程被强杀），全部日志都算停机前。
 func PreShutdownIssues(entries []LogEntry) []LogEntry {
 	var issues []LogEntry
 	for _, e := range entries {
-		if e.Msg == shutdownMsg {
+		if isShutdownMsg(e.Msg) {
 			break
 		}
 		if e.IsWarnOrError() {

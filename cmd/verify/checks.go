@@ -199,6 +199,15 @@ func checkLogs(e *env, a *artifacts, rep *reporter) {
 		"logged %d times, want at least %d (%d tasks × %d repeated ticks)",
 		dupLogged, dupWant, idemExp.PerTick, e.opts.ticks-1)
 
+	// 单节点运行即 node-1 = LEADER（mock-dm 的角色表）：每个 tick 都应被处理，
+	// 不该出现「非 LEADER 忽略」的事件；角色查不到而丢弃 tick 同样不该出现。
+	ignored := verify.Count(logs, "schedule: cron event ignored", nil)
+	rep.check(ignored == 0, "leader handles every tick, no cron event ignored",
+		"ignored %d times", ignored)
+	dropped := verify.Count(logs, "schedule: cron event dropped", nil)
+	rep.check(dropped == 0, "no cron event dropped for an unknown role",
+		"dropped %d times", dropped)
+
 	line, ok := verify.First(logs, "schedule: disabled tasks registered but not scheduled")
 	rep.check(ok && line.InList("resources", disabled.Resource),
 		"disabled tasks are listed at startup", "found=%v, line=%v", ok, line.Fields)

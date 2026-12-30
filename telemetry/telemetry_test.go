@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMetricsEndpointContract 契约回归：Setup 后记录全部 63 个仪器，抓取
+// TestMetricsEndpointContract 契约回归：Setup 后记录全部 61 个仪器，抓取
 // /metrics，断言导出名与 catalog 契约名逐一相等（UnderscoreEscapingWithout
 // Suffixes：不做单位/类型后缀追加；直方图按 name_bucket 系列核对）。本测试
 // 必须先于本包内任何 I() 调用（仪器惰性绑定全局 provider）。
@@ -23,7 +23,7 @@ func TestMetricsEndpointContract(t *testing.T) {
 	defer func() { _ = tel.Shutdown(ctx) }()
 	require.NotEmpty(t, tel.Addr(), "端点地址为空")
 
-	// 每种仪器类型至少记录一次，覆盖全部 63 个
+	// 每种仪器类型至少记录一次，覆盖全部 61 个
 	recordAllInstruments(ctx)
 
 	resp, err := http.Get("http://" + tel.Addr() + "/metrics")
@@ -68,9 +68,7 @@ func recordAllInstruments(ctx context.Context) {
 	m.RedisUp.Record(ctx, 1)
 	m.CronRegisteredTasks.Record(ctx, 1)
 	m.CronTicksTotal.Add(ctx, 1)
-	m.CronLockAcquiredTotal.Add(ctx, 1)
-	m.CronLockSkippedTotal.Add(ctx, 1)
-	m.CronLockErrorsTotal.Add(ctx, 1)
+	m.CronEventsIgnoredTotal.Add(ctx, 1)
 	m.CronEventsEmittedTotal.Add(ctx, 1)
 	m.CronEventsDroppedTotal.Add(ctx, 1)
 	m.CronEventHandleSeconds.Record(ctx, 0.1)

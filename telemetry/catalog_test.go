@@ -115,7 +115,7 @@ func TestCatalogGet(t *testing.T) {
 func TestCatalogCoversCoreLifecycle(t *testing.T) {
 	required := []string{
 		CronTicksTotal,
-		CronLockErrorsTotal,
+		CronEventErrorsTotal,
 		CronEventsDroppedTotal,
 		PublishTasksTotal,
 		PublishRowsDispatchedTotal,

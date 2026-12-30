@@ -6,7 +6,7 @@
 装配（`GET /metrics` 端点）同属 `telemetry` 包（catalog.go / instruments.go /
 telemetry.go）。
 
-> 当前状态：**63 个指标已全部埋点并经 otel 导出**。指标名与标签一经发布即
+> 当前状态：**61 个指标已全部埋点并经 otel 导出**。指标名与标签一经发布即
 > 为兼容契约，不得随意重命名。语义变化应新增指标，旧指标标记废弃。
 
 ## 1. 设计原则
@@ -16,7 +16,7 @@ telemetry.go）。
 ```
 cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──▶ 认领(dispatching)
     │                                                        │
-    └── 单节点锁/防重                                          ▼
+    └── 仅 LEADER 处理事件（其余角色忽略）                          ▼
                                                           发布(dispatched)
                                                                │
                                                                ▼
@@ -115,7 +115,7 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 
 ## 5. 指标全景
 
-全部 63 个指标按组件分组，详细语义、采集点与查询见各组件文档。
+全部 61 个指标按组件分组，详细语义、采集点与查询见各组件文档。
 
 | 组件 | 指标数 | P0 | 文档 |
 |---|---:|---:|---|
@@ -152,7 +152,8 @@ cron tick ──▶ listener ──▶ factory ──▶ 落表(pending) ──�
 | 告警 | 表达式（示例） | 含义 |
 |---|---|---|
 | 调度器无 tick | `sum(rate(stateflux_cron_ticks_total[5m])) == 0` | cron 未触发或进程未运行 |
-| 定时锁错误 | `rate(stateflux_cron_lock_errors_total[5m]) > 0` | Redis 异常，可能多节点重复触发 |
+| 角色查询失败 | `rate(stateflux_cron_event_errors_total{stage="role"}[5m]) > 0` | 本节点在 dm 节点表里查不到角色，定时 tick 正在被丢弃 |
+| 全员非主 | `sum(rate(stateflux_cron_events_ignored_total[5m])) >= sum(rate(stateflux_cron_ticks_total[5m]))` | 所有节点都在忽略定时事件：节点表里没有可用的 LEADER |
 | 事件丢弃 | `rate(stateflux_cron_events_dropped_total[5m]) > 0` | listener 缓冲不足，触发被丢弃 |
 | 发布失败 | `rate(stateflux_publish_errors_total[5m]) > 0` | 落表/认领/路由/确认失败 |
 | 路由无节点 | `rate(stateflux_dispatch_errors_total{reason="no_candidates"}[5m]) > 0` | 节点约束无人满足，任务无法下发 |

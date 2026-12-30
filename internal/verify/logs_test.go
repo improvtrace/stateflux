@@ -50,9 +50,21 @@ func TestPreShutdownIssues(t *testing.T) {
 	assert.Equal(t, "redis", issues[0].Str("dependency"))
 	assert.Contains(t, Describe(issues), "WARN schedule: dependency probe failed")
 
-	// 进程被强杀（没有停机日志）：全部告警都算运行期间
-	noShutdown := append(entries[:4:4], entries[5])
-	require.Len(t, PreShutdownIssues(noShutdown), 2, "停机前的探活告警与停机后的 WARN 都计入")
+	// 进程被强杀（没有任何停机日志）：全部告警都算运行期间
+	noShutdown := []LogEntry{entries[0], entries[3], entries[2], {Level: "ERROR", Msg: "boom"}}
+	require.Len(t, PreShutdownIssues(noShutdown), 2, "没有停机边界时告警全部计入")
+
+	// 停机日志的先后不固定：queue 框架的 WARN 可能先于 "shutdown initiated"
+	// 出现，最早那条就是停机边界，不能把正常停机的 WARN 算成运行期告警
+	reordered := []LogEntry{
+		entries[0],
+		{Level: "WARN", Msg: "signal received", Fields: map[string]any{"signal": "interrupt"}},
+		{Level: "WARN", Msg: "waiting for running tasks to finish before shutting down"},
+		{Level: "WARN", Msg: "stop channel closed"},
+		entries[4],
+		entries[5],
+	}
+	assert.Empty(t, PreShutdownIssues(reordered), "先于 shutdown initiated 的停机 WARN 不计入")
 }
 
 func TestCountAndFirst(t *testing.T) {

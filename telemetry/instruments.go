@@ -35,9 +35,7 @@ type Instruments struct {
 	// 定时触发（CronScheduler / Listener）。
 	CronRegisteredTasks        metric.Int64Gauge
 	CronTicksTotal             metric.Float64Counter
-	CronLockAcquiredTotal      metric.Float64Counter
-	CronLockSkippedTotal       metric.Float64Counter
-	CronLockErrorsTotal        metric.Float64Counter
+	CronEventsIgnoredTotal     metric.Float64Counter
 	CronEventsEmittedTotal     metric.Float64Counter
 	CronEventsDroppedTotal     metric.Float64Counter
 	CronEventHandleSeconds     metric.Float64Histogram
@@ -138,8 +136,8 @@ func I() *Instruments {
 // gauge 由进程启动与采样路径赋值。进程启动时调用一次。
 func (is *Instruments) Materialize(ctx context.Context) {
 	for _, c := range []metric.Float64Counter{
-		is.CronTicksTotal, is.CronLockAcquiredTotal, is.CronLockSkippedTotal,
-		is.CronLockErrorsTotal, is.CronEventsEmittedTotal, is.CronEventsDroppedTotal,
+		is.CronTicksTotal, is.CronEventsIgnoredTotal, is.CronEventsEmittedTotal,
+		is.CronEventsDroppedTotal,
 		is.CronEventErrorsTotal, is.ListenerEventsTotal, is.ListenerHandlerPanicsTotal,
 		is.PublishBatchesTotal, is.PublishTasksTotal, is.PublishRowsClaimedTotal,
 		is.PublishRowsDispatchedTotal, is.PublishRowsRequeuedTotal, is.PublishErrorsTotal,
@@ -178,14 +176,12 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 
 	// ---- 定时触发 ----
 	is.CronRegisteredTasks = gi(CronRegisteredTasks, "Number of cron-triggered task resources registered in this process.")
-	is.CronTicksTotal = c(CronTicksTotal, "Cron ticks fired by the scheduler before the single-node lock check.", LabelResource)
-	is.CronLockAcquiredTotal = c(CronLockAcquiredTotal, "Cron ticks that acquired the single-node lock and emitted an event.", LabelResource)
-	is.CronLockSkippedTotal = c(CronLockSkippedTotal, "Cron ticks skipped because another node held the single-node lock.", LabelResource)
-	is.CronLockErrorsTotal = c(CronLockErrorsTotal, "Cron ticks that failed to acquire the single-node lock because of a Redis error.", LabelResource)
+	is.CronTicksTotal = c(CronTicksTotal, "Cron ticks fired on this node. Every node ticks; only the LEADER handles the resulting event.", LabelResource)
+	is.CronEventsIgnoredTotal = c(CronEventsIgnoredTotal, "Cron events ignored because the local node is not the cluster leader (expected on every CANDIDATE and FOLLOWER node).", LabelResource, LabelReason)
 	is.CronEventsEmittedTotal = c(CronEventsEmittedTotal, "Scheduler events accepted into the listener buffer.", LabelResource)
 	is.CronEventsDroppedTotal = c(CronEventsDroppedTotal, "Scheduler events dropped because the listener buffer was full.", LabelResource)
-	is.CronEventHandleSeconds = h(CronEventHandleSeconds, "Time spent handling one cron event, including batch generation and publishing.", DurationBuckets, LabelResource, LabelResult)
-	is.CronEventErrorsTotal = c(CronEventErrorsTotal, "Cron event handling failures by stage.", LabelResource, LabelStage)
+	is.CronEventHandleSeconds = h(CronEventHandleSeconds, "Time spent handling one cron event on the leader, including batch generation and publishing.", DurationBuckets, LabelResource, LabelResult)
+	is.CronEventErrorsTotal = c(CronEventErrorsTotal, "Cron event handling failures by stage (role lookup, unregistered resource, factory, dispatch).", LabelResource, LabelStage)
 	is.ListenerEventsTotal = c(ListenerEventsTotal, "Events dispatched by the listener event loop.", LabelEvent)
 	is.ListenerHandlerPanicsTotal = c(ListenerHandlerPanicsTotal, "Panics recovered while dispatching an event to a handler.", LabelHandler)
 

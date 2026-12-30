@@ -35,8 +35,9 @@ const Cron = "* * * * *"
 // 每个 tick 生成的键集合完全相同。
 const batchSize = 3
 
-// node 是 factory 生成表行 ID 的雪花节点（节点号 12 在本示例内独占）。本
-// 任务面向单节点运行，多节点各自起 factory 时须分配不同的节点号。
+// node 是 factory 生成表行 ID 的雪花节点（节点号 12 在本示例内独占）。定时
+// 事件只有 LEADER 处理，同一时刻只有一个节点跑 factory，各任务包之间节点号
+// 互不相同即可。
 var node, _ = snowflake.NewNode(12)
 
 // Payload 是单条任务的参数：批内序号。

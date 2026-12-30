@@ -97,6 +97,22 @@ func resAttrOf(resource string) attribute.KeyValue {
 	return attribute.String(telemetry.LabelResource, resource)
 }
 
+// LocalRole 返回本节点在集群节点表中的角色（RoleLeader / RoleCandidate /
+// RoleFollower）。经节点表缓存查询，角色变化至多一个缓存 TTL 后可见。节点表
+// 刷新失败、或本节点不在表内时返回错误：调用方无法判定角色，应放弃本次
+// 判定（定时事件丢弃本次 tick），而不是猜测。
+func (d *Dispatcher) LocalRole(ctx context.Context, nodeID string) (string, error) {
+	nodes, err := d.nodes.get(ctx)
+	if err != nil {
+		return "", err
+	}
+	n, ok := nodes[nodeID]
+	if !ok {
+		return "", fmt.Errorf("dispatch: local node %s is not in the cluster node table", nodeID)
+	}
+	return n.Role, nil
+}
+
 // attachRoutingKey 为未指定路由的 Signature 计算目标队列：取 headers 中的
 // AttributeResource/AttributeVpcs/AttributeRoles/AttributeLabels 过滤节点表
 // 得到候选（在线且满足约束），再由 pickNode 选定目标节点，写入

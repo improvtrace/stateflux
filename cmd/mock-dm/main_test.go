@@ -103,12 +103,13 @@ func dialClient(t *testing.T, address, key string) dmpb.ServiceServiceClient {
 	return dmpb.NewServiceServiceClient(conn)
 }
 
-// TestNodeTable 断言按节点数生成的节点表：ID 依次为 node-N，首节点 LEADER、
-// 其余 FOLLOWER，全部在线；响应携带的 node_id 即本节点 ID。
+// TestNodeTable 断言按节点数生成的节点表：ID 依次为 node-N，node-1 LEADER、
+// node-2 CANDIDATE、其余 FOLLOWER，全部在线；响应携带的 node_id 即本节点 ID。
 func TestNodeTable(t *testing.T) {
 	for _, roles := range [][]string{
 		{"LEADER"},
-		{"LEADER", "FOLLOWER", "FOLLOWER"},
+		{"LEADER", "CANDIDATE"},
+		{"LEADER", "CANDIDATE", "FOLLOWER", "FOLLOWER"},
 	} {
 		table, err := nodeTable(len(roles), "node-1")
 		if !assert.NoError(t, err) {
@@ -153,8 +154,8 @@ func TestPrintNodeTable(t *testing.T) {
 		"mock-dm: node table: 3 node(s)",
 		"ID", "NAME", "ROLE", "ONLINE", "IP", "BUSINESS_IP",
 		"node-1", "LEADER", "127.0.0.1",
-		"node-2  (local)", "FOLLOWER", "127.0.0.2",
-		"node-3", "127.0.0.3",
+		"node-2  (local)", "CANDIDATE", "127.0.0.2",
+		"node-3", "FOLLOWER", "127.0.0.3",
 	} {
 		assert.Contains(t, got, want)
 	}
@@ -210,8 +211,8 @@ func TestRunRemovesSocketOnExit(t *testing.T) {
 	assert.NoFileExists(t, address)
 }
 
-// TestListen 断言监听对路径上已有文件的处理：只清理无人监听的残留 socket；
-// 仍有实例在监听、或是普通文件时不动它并报错。
+// TestListen 断言监听对路径的处理：父目录缺失时自动创建；只清理无人监听的
+// 残留 socket，仍有实例在监听、或是普通文件时不动它并报错。
 func TestListen(t *testing.T) {
 	t.Run("残留 socket 清理后可监听", func(t *testing.T) {
 		address := sockPath(t)
@@ -254,9 +255,12 @@ func TestListen(t *testing.T) {
 			assert.Equal(t, "keep", string(got))
 		}
 	})
-	t.Run("父目录不存在时报错", func(t *testing.T) {
-		_, err := listen(filepath.Join(t.TempDir(), "absent", "dm.sock"))
-		assert.ErrorIs(t, err, os.ErrNotExist)
+	t.Run("父目录不存在时自动创建", func(t *testing.T) {
+		address := filepath.Join(t.TempDir(), "absent", "dm.sock")
+		lis, err := listen(address)
+		if assert.NoError(t, err) {
+			_ = lis.Close()
+		}
 	})
 }
 

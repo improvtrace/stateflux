@@ -28,10 +28,6 @@ const (
 	PersistentForwardRetries = 3
 )
 
-// RoleLeader 是节点表中 leader 节点的角色值（dm 服务约定）。转发任务据此
-// 只发布给 leader。
-const RoleLeader = "LEADER"
-
 // PersistentForwardPayload 是转发任务的参数（唯一 string Arg 承载的 JSON）：
 // Signature 是原 Signature（已去掉 AttributePersistent）的 JSON 编码。
 type PersistentForwardPayload struct {

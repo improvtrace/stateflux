@@ -74,7 +74,7 @@ stateflux/                        # 根包 package schedule（import 路径 gith
 │   ├── datamigrate/              # [已实装] 数据库迁移的独立工具（cobra）：应用 migrations/
 │   ├── verify/                   # [已实装] 运行态验证器（integration 标签，make verify）：跑特性测试任务并断言（D22）
 │   └── mock-dm/                  # [已实装] dm 服务的本地桩（cobra）：按节点数自动生成集群节点表
-├── config/                       # [已实装] 配置：config.go + config.conf.example（ini）
+├── config/                       # [已实装] 配置：config.go + config.conf.example（ini）+ 三节点集群示例（config.conf.leader / candidate / follower）
 ├── api/dm/                       # dm 服务集群节点查询接口的精简 proto 与生成码（dispatch 节点表来源）
 ├── cluster/                      # [已实装] 集群节点发现的 gRPC 实现：dm 服务客户端（unix socket 懒连接 + 服务密钥拦截器）
 ├── dispatch/                     # [已实装] 发布器：节点匹配 + 分节点路由
@@ -237,13 +237,13 @@ type CronEvent struct{ Type string }
 ### 3.6 scheduler.go — CronScheduler（cron 表达式）
 
 内部 cron 对 `reg.Timed()` 中每个 spec 建 Entry（`TaskSpec.Cron` 原样传给
-robfig/cron，五段表达式或 @every 等描述符），tick 时抢短 TTL Redis 防重锁
-（TTL：五段 cron 固定 30s——最小粒度 1 分钟不会跨 tick 存活；@every 按周期
-一半收缩以免节流亚分钟周期。多节点部署保证单节点触发，被锁挡掉的 tick 按
-「下轮周期自然覆盖」丢弃）后发 CronEvent 给 listener。HandleEvent 按
-Durable 分流：Durable → factory 生成批次，publisher 落表后立即发布；
-非 Durable → 自组 Signature（无表行，headers 携带 AttributeResource，
-RoutingKey 留空）经 dispatcher 直发。
+robfig/cron，五段表达式或 @every 等描述符），tick 时发 CronEvent 给 listener
+——多节点下每个节点都会 tick、都会发事件。HandleEvent 先查本节点在集群节点表
+中的角色（`Dispatcher.LocalRole`，按节点表缓存 TTL 感知变化）：只有 LEADER
+处理事件，CANDIDATE / FOLLOWER 忽略（D11）；角色查不到（本节点不在表内、节点表
+刷新失败）丢弃本次 tick 并告警。LEADER 上按 Durable 分流：Durable → factory
+生成批次，publisher 落表后立即发布；非 Durable → 自组 Signature（无表行，
+headers 携带 AttributeResource，RoutingKey 留空）经 dispatcher 直发。
 
 ### 3.7 entry.go — 组装与生命周期
 
@@ -328,10 +328,15 @@ JSON, taskID]、headers 携带 Attribute 路由属性）并标记 AttributePersi
   描述符在 `TaskSpec.Cron` 内表达。
 - **D10 任务自包含：新增任务只动 tasks/ 树**。消费并发随 TaskSpec 声明，
   路由由 Resource 经节点表推导，任务零框架注册。
-- **D11 定时任务多节点防重：tick 前抢短 TTL Redis 锁**（SETNX，TTL 按表达式
-  取值：五段 cron 固定 30s——最小粒度 1 分钟不会跨 tick 存活；@every 描述符
-  按周期一半收缩，避免节流亚分钟周期）。被锁挡掉的 tick 按「下轮周期自然
-  覆盖」语义丢弃；Durable 任务另有幂等键兜底。
+- **D11 定时任务多节点防重：仅 LEADER 节点处理定时事件**（修订：原为 tick 前
+  抢短 TTL Redis 锁 SETNX，以去掉对 dm leader 的依赖；现按设计回归角色判定，
+  锁与 `cron_lock_*` 指标移除）。每个节点照常 tick 并发事件，HandleEvent 以
+  集群节点表中本节点的角色为准：LEADER 处理，CANDIDATE / FOLLOWER 忽略
+  （`cron_events_ignored_total{reason=not_leader}`）；角色查不到时丢弃本次
+  tick 并告警（`cron_event_errors_total{stage=role}`）。角色变化在一个节点表
+  缓存 TTL（10s）内生效，无需重启；切主瞬间新旧主可能各触发一拍，Durable 由
+  幂等键兜底，非 Durable 直发可能重复执行一次。节点表里没有 LEADER 时全集群
+  不触发（可按 `cron_events_ignored_total` 告警）。
 - **D12 wire 作为 stateflux 整体的装配机制**（修订 D10 的清单机制）。
   每个任务包自带 `ProviderSet`（依赖经构造器注入，消费者侧小接口由接入方
   提供实现）；注册点收敛在根包 `entry.go` 的 `NewSpecs`（wire 无多绑定，
@@ -454,7 +459,7 @@ method、10 个 factory、35 个队列分区、task/sched_jobs 两级表）与
 | 崩溃恢复（PENDING 30min/RUNNING 24h 回收 + 启动堆积恢复） | 启动首轮对账（D14）+ 周期对账（行级预算 + grace） | 显著增强 |
 | 分区并发（35 分区 × 每分区 Concurrency/副本数） | 资源×节点队列（queue:<resource>/<node>）+ TaskSpec.Concurrency，worker 消费本节点队列 | 对齐旧 {nodeId}/{partition} 模型，去掉副本队列 |
 | 无显式优先级（靠分区隔离） | 触发批次内按任务类型自然有序；如需优先级在业务表示例列（docs/task_biz_example.md）扩展 | 调度侧不再按优先级认领 |
-| leader 单点跑 factory | 定时触发单节点化（D11 锁） | 去掉 dm leader 依赖 |
+| leader 单点跑 factory | 仅 LEADER 处理定时事件（D11） | 回到依赖 dm 的 leader 角色（D11 修订，原为 Redis 锁） |
 | mail/file/zip/backup 通用能力重复 | 任务目录内聚实现（tasks/mail/ 等），公共部分升 tasks/ 核心包 | 迁移时消除重复 |
 
 ### 5.2 分层澄清（不是调度层职责）

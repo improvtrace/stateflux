@@ -1,0 +1,31 @@
+# 三节点本地集群示例：备用主节点（node-2，角色 CANDIDATE）的配置。
+#
+# 三份示例（leader / candidate / follower）只在 [cluster] address 与
+# [telemetry] metrics_listen 上不同，共用同一个 PostgreSQL 与 Redis，构成一个
+# 集群：本节点是 CANDIDATE——每个 cron tick 照常触发并发事件，但事件被忽略
+# （日志 schedule: cron event ignored，指标 cron_events_ignored_total），不跑
+# factory、不直发；worker 与对账照常运行。角色来自 dm 节点表；本地由 mock-dm
+# 生成，每个节点各起一个桩、用 --node-id 指定身份。启动步骤见 README「运行」。
+# 其余配置项的含义见 config.conf.example。
+
+[postgres]
+# 三个节点共用一个库：表行是集群共享的调度事实源。
+dsn = postgres://postgres:postgres@127.0.0.1:5432/stateflux?sslmode=disable
+
+[redis]
+# 三个节点共用同一 Redis 与库号：队列按节点划分（queue:<资源>/<节点>）。
+addrs = 127.0.0.1:6379
+db = 0
+
+[cluster]
+# 本节点自己的 dm 桩（先于 stateflux 启动）：
+#   mock-dm --config config/config.conf.candidate --nodes 3 --node-id node-2
+address = /tmp/pam/dm-node-2.sock
+service_key = change-me
+
+[schedule]
+reconcile_interval = 30s
+
+[telemetry]
+# 三个节点的 /metrics 端点各占一个端口。
+metrics_listen = 127.0.0.1:9112

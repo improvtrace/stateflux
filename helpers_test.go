@@ -167,9 +167,13 @@ func directSig(name, uuid string) *queue.Signature {
 }
 
 // fakeDiscoverer 是集群节点发现的内存假实现：返回单节点表，或注入的错误。
+// role 是本节点在表里的角色（空 = LEADER）；omitLocal 让表里只有别的节点，
+// 模拟本节点不在节点表内。
 type fakeDiscoverer struct {
-	err   error
-	calls int
+	err       error
+	calls     int
+	role      string
+	omitLocal bool
 }
 
 func (d *fakeDiscoverer) ListClusterNodes(context.Context) (dispatch.ClusterNodes, error) {
@@ -177,10 +181,14 @@ func (d *fakeDiscoverer) ListClusterNodes(context.Context) (dispatch.ClusterNode
 	if d.err != nil {
 		return dispatch.ClusterNodes{}, d.err
 	}
-	return dispatch.ClusterNodes{
-		LocalID: "node-1",
-		Nodes:   []dispatch.Node{{Id: "node-1", Online: true, Role: "LEADER"}},
-	}, nil
+	if d.role == "" {
+		d.role = dispatch.RoleLeader
+	}
+	nodes := []dispatch.Node{{Id: "node-1", Online: true, Role: d.role}}
+	if d.omitLocal {
+		nodes = []dispatch.Node{{Id: "node-2", Online: true, Role: dispatch.RoleLeader}}
+	}
+	return dispatch.ClusterNodes{LocalID: "node-1", Nodes: nodes}, nil
 }
 
 // testRuntime 是 miniredis 上的执行框架装配：真 queue.Server 与 dispatcher，
