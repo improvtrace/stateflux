@@ -49,7 +49,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hira
 <text class="sf-tag" x="680" y="833" text-anchor="end">entry.go · handlers</text>
 <text class="sf-b" x="310" y="851">只消费本节点的&#160;<tspan class="sf-m">queue:&lt;resource&gt;/&lt;node&gt;</tspan></text>
 <text class="sf-b" x="310" y="867.5">并发 =&#160;<tspan class="sf-m">Concurrency</tspan>；执行&#160;<tspan class="sf-m">handler(payload, taskID)</tspan></text>
-<text class="sf-b" x="310" y="884">成功 → 内联回写&#160;<tspan class="sf-m">MarkTerminal(succeeded)</tspan>；失败不回写</text>
+<text class="sf-b" x="310" y="884">完成事件&#160;<tspan class="sf-m">schedule:completions</tspan>；失败由对账收敛</text>
 <rect class="sf-card sf-b5" x="296" y="954.5" width="398" height="83.5" rx="7"/>
 <text class="sf-tt sf-t5" x="310" y="974.5">states.Reconciler · 对账</text>
 <text class="sf-tag" x="680" y="974.5" text-anchor="end">启动首轮先于 worker</text>
@@ -112,7 +112,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hira
 <path class="sf-rec" d="M48 551 L34 551"/>
 <text class="sf-s sf-trec" x="28" y="455.5">↩&#160;<tspan class="sf-m">Requeue</tspan>：发布失败 / 对账回收</text>
 <text class="sf-s" x="28" y="894.75">到终态的两种方式：</text>
-<text class="sf-s" x="28" y="911.25">成功：handler 包装内联回写</text>
+<text class="sf-s" x="28" y="911.25">成功：完成事件 → 控制面落表</text>
 <text class="sf-s" x="28" y="927.75">失败：等对账按 backend 收敛</text>
 <text class="sf-s" x="28" y="994.5">在途超时行由对账收敛：</text>
 <text class="sf-s" x="28" y="1016.5">有终态 → terminal</text>
