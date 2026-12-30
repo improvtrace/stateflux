@@ -1,8 +1,10 @@
 package dispatch
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -10,6 +12,17 @@ import (
 
 	"github.com/improvtrace/stateflux/queue"
 )
+
+// captureLogs 把进程级 logger 换成写入缓冲区的 DEBUG handler，返回读取函数，
+// 测试结束后恢复。节点表的变化日志是断言依据。
+func captureLogs(t *testing.T) func() string {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return func() string { return buf.String() }
+}
 
 // fakeDiscoverer 是集群节点发现的内存假实现：返回预置结果或错误，记录调用
 // 次数供缓存行为断言。
@@ -79,6 +92,88 @@ func TestNodeTableCache(t *testing.T) {
 	table, err = nt.get(ctx)
 	assert.NoError(t, err)
 	assert.Len(t, table, 1)
+}
+
+// TestDiffNodes 断言节点表对比：增删节点给出概览（角色/IP/在线状态），留存
+// 节点列出字段级变化（上下线、角色、IP），无变化时三个切片均为空；输出按
+// 节点 ID 排序，多次对比结果稳定。
+func TestDiffNodes(t *testing.T) {
+	prev := map[string]Node{
+		"node-1": {Id: "node-1", Role: RoleFollower, Online: true, Ip: "10.0.0.1"},
+		"node-2": {Id: "node-2", Role: RoleLeader, Online: true, Ip: "10.0.0.2"},
+		"node-3": {Id: "node-3", Role: RoleFollower, Online: false, Ip: "10.0.0.3"},
+	}
+
+	// 无变化：三个切片均为空
+	joined, left, changed := diffNodes(prev, prev)
+	assert.Empty(t, joined)
+	assert.Empty(t, left)
+	assert.Empty(t, changed)
+
+	// 增删 + 上下线 + 角色变化，一次覆盖三类
+	curr := map[string]Node{
+		"node-1": {Id: "node-1", Role: RoleFollower, Online: false, Ip: "10.0.0.1"}, // 下线
+		"node-2": {Id: "node-2", Role: RoleCandidate, Online: true, Ip: "10.0.0.9"}, // 角色 + IP 双变化
+		"node-4": {Id: "node-4", Role: RoleFollower, Online: true, Ip: "10.0.0.4"},  // 新增
+	}
+	joined, left, changed = diffNodes(prev, curr)
+	assert.Equal(t, []string{"node-4(FOLLOWER, 10.0.0.4, online)"}, joined)
+	assert.Equal(t, []string{"node-3(FOLLOWER, 10.0.0.3, offline)"}, left)
+	assert.Equal(t, []string{
+		"node-1: online→offline",
+		"node-2: role LEADER→CANDIDATE, ip 10.0.0.2→10.0.0.9",
+	}, changed)
+
+	// 上线
+	joined, left, changed = diffNodes(
+		map[string]Node{"node-1": {Id: "node-1", Role: RoleFollower, Ip: "10.0.0.1"}},
+		map[string]Node{"node-1": {Id: "node-1", Role: RoleFollower, Online: true, Ip: "10.0.0.1"}})
+	assert.Empty(t, joined)
+	assert.Empty(t, left)
+	assert.Equal(t, []string{"node-1: offline→online"}, changed)
+}
+
+// TestNodeTableChangeLog 断言节点表刷新的变化日志：首次刷新是基线不记变更；
+// 重取结果一致不记；有变化才以 Info 输出增删与字段级变化摘要。
+func TestNodeTableChangeLog(t *testing.T) {
+	logs := captureLogs(t)
+	ctx := context.Background()
+	nodes := ClusterNodes{LocalID: "node-1", Nodes: []Node{
+		{Id: "node-1", Role: RoleLeader, Online: true, Ip: "10.0.0.1"},
+		{Id: "node-2", Role: RoleFollower, Online: true, Ip: "10.0.0.2"},
+	}}
+	d := &fakeDiscoverer{nodes: nodes}
+	nt := newNodeTable(d)
+
+	// 首次刷新：基线，无变更日志
+	_, err := nt.get(ctx)
+	assert.NoError(t, err)
+	assert.NotContains(t, logs(), "node table changed", "首次刷新不记变更")
+
+	// 重取一致：不记变更
+	nt.mu.Lock()
+	nt.fetched = time.Now().Add(-nodeTableTTL - time.Second)
+	nt.mu.Unlock()
+	_, err = nt.get(ctx)
+	assert.NoError(t, err)
+	assert.NotContains(t, logs(), "node table changed", "结果一致不记变更")
+
+	// node-2 下线 + node-3 加入：记变更
+	d.nodes.Nodes = []Node{
+		nodes.Nodes[0], // node-1 不变
+		{Id: "node-2", Role: RoleFollower, Online: false, Ip: "10.0.0.2"},
+		{Id: "node-3", Role: RoleFollower, Ip: "10.0.0.3"},
+	}
+	nt.mu.Lock()
+	nt.fetched = time.Now().Add(-nodeTableTTL - time.Second)
+	nt.mu.Unlock()
+	_, err = nt.get(ctx)
+	assert.NoError(t, err)
+	out := logs()
+	assert.Contains(t, out, `level=INFO msg="dispatch: cluster node table changed"`)
+	assert.Contains(t, out, `joined="[node-3(FOLLOWER, 10.0.0.3, offline)]"`)
+	assert.Contains(t, out, `changed="[node-2: online→offline]"`)
+	assert.Contains(t, out, "nodes=3 online=1")
 }
 
 // TestLocalNodeIDViaFake 断言 LocalNodeID 的错误语义经接口生效（gRPC 实现

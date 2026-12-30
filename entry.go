@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,10 +60,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.ClusterDiscoverer == nil {
 		return errors.New("schedule: ClusterDiscoverer is required")
 	}
-	nodeID, err := dispatch.LocalNodeID(ctx, cfg.ClusterDiscoverer)
+	discovered, err := dispatch.DiscoverClusterNodes(ctx, cfg.ClusterDiscoverer)
 	if err != nil {
 		slog.Error("schedule: failed to resolve local node id", "error", err)
 		return err
+	}
+	nodeID := discovered.LocalID
+	// 启动即输出集群信息：先一行概要，再逐节点一行（按 ID 排序，本节点带
+	// local 标记），与其他日志同风格。
+	slog.Info("schedule: cluster nodes discovered",
+		"node", nodeID, "nodes", len(discovered.Nodes), "online", countOnline(discovered.Nodes))
+	nodes := slices.Clone(discovered.Nodes)
+	slices.SortFunc(nodes, func(a, b dispatch.Node) int { return strings.Compare(a.Id, b.Id) })
+	for _, n := range nodes {
+		slog.Info("schedule: cluster node",
+			"node", n.Id, "name", n.Name, "role", n.Role,
+			"online", n.Online, "ip", n.Ip, "local", n.Id == nodeID)
 	}
 	slog.Info("schedule: assembling runtime",
 		"node", nodeID,
@@ -218,6 +231,17 @@ func resourceNames(specs []*tasks.TaskSpec) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// countOnline 统计在线节点数，供启动日志的集群概要。
+func countOnline(nodes []dispatch.Node) int {
+	n := 0
+	for _, node := range nodes {
+		if node.Online {
+			n++
+		}
+	}
+	return n
 }
 
 // disabledResources 返回已注册但未启用（TaskSpec.Enabled=false）的资源名，
